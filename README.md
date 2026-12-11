@@ -1,7 +1,7 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', '~> 0.2'                      # CocoaPods
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.2.0'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
 .package(url: "https://github.com/cundaai/replayops-ios", from: "0.2.0")   // Swift Package Manager
