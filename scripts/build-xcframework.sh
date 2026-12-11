@@ -30,7 +30,10 @@ for name in ios sim; do
   mkdir -p "$fw/Modules"
   cp -R "$products/ReplayOps.swiftmodule" "$fw/Modules/"
   rm -f "$fw/Modules/ReplayOps.swiftmodule/"*.swiftmodule  # interfaces only: they survive compiler updates
-  [ -d "$products/ReplayOps_ReplayOps.bundle" ] && cp -R "$products/ReplayOps_ReplayOps.bundle" "$fw/"
+  # In an archive build the bundle there is a symlink into UninstalledProducts;
+  # copy what it points to (-L), or the framework ships a dangling link that
+  # fails code signing in every app that embeds it.
+  [ -d "$products/ReplayOps_ReplayOps.bundle" ] && cp -RL "$products/ReplayOps_ReplayOps.bundle" "$fw/"
   # Apple reads a binary SDK's privacy manifest from the framework itself.
   cp Sources/ReplayOps/PrivacyInfo.xcprivacy "$fw/"
   args+=(-framework "$fw")

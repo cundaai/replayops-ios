@@ -77,7 +77,9 @@ final class SessionRecorder {
     TouchTracker.shared.onTouch = { [weak self] kind, from, to, target in
       self?.recordTouch(kind: kind, from: from, to: to, target: target)
     }
-    ScreenTracker.shared.onScreen = { [weak self] name in self?.setScreen(name) }
+    if config.autoScreenNames {
+      ScreenTracker.shared.onScreen = { [weak self] name in self?.setScreen(name) }
+    }
     ScreenTracker.shared.onBack = { [weak self] in self?.recordMarker(.back, target: nil) }
 
     if config.recordNetwork { startNetworkCapture() }
@@ -214,6 +216,7 @@ final class SessionRecorder {
   }
 
   private func startNetworkCapture() {
+    NetworkCapturingProtocol.ownEndpoint = config.endpoint
     NetworkCapturingProtocol.onRequest = { [weak self] method, url, status, durationMs, error in
       var payload: [String: Any] = [
         "type": "fetch",

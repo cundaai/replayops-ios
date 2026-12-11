@@ -88,6 +88,12 @@ public struct ReplayOpsConfig {
   /// frame itself and hands it over with `ReplayOps.submitFrame`.
   public var frameSource: FrameSource = .window
 
+  /// Name screens after the view controllers that appear. Turn it off when the
+  /// app names every screen itself with `ReplayOps.setScreen` and its view
+  /// controllers are a framework's plumbing (.NET MAUI's Shell renderers).
+  /// Going back is still recorded.
+  public var autoScreenNames: Bool = true
+
   /// Put the session on the operator's Live screen and allow co-watching.
   /// Frames go over the wire only while someone is actually watching.
   public var live: Bool = true

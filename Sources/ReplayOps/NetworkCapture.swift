@@ -61,12 +61,34 @@ final class NetworkCapturingProtocol: URLProtocol, URLSessionDataDelegate {
   private var startedAt = Date()
   private var response: URLResponse?
 
+  /// The collector the SDK talks to (`config.endpoint`), set at start.
+  /// Requests to it are the SDK's own and are never recorded.
+  static var ownEndpoint: String?
+
   override class func canInit(with request: URLRequest) -> Bool {
-    guard onRequest != nil else { return false }
-    // Our own upload must not be recorded — that would grow the next batch with
-    // a description of the previous one, forever.
-    if request.url?.path.contains("/v1/collect") == true { return false }
+    guard onRequest != nil, let url = request.url else { return false }
+    // Only plain HTTP is proxied. A WebSocket handshake (ws/wss, the Live
+    // channel or the app's own sockets) cannot be replayed as a data task.
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+    // The SDK's own uploads and Live socket must not be recorded: an upload
+    // would describe the previous batch forever, and the socket's address
+    // carries the project key.
+    if isOwn(url) { return false }
     return URLProtocol.property(forKey: handledKey, in: request) == nil
+  }
+
+  static func isOwn(_ url: URL) -> Bool {
+    if url.path.contains("/v1/collect") || url.path.hasSuffix("/ws/live") { return true }
+    guard let own = ownEndpoint.flatMap(URL.init(string:)), let host = url.host, let ownHost = own.host
+    else { return false }
+    return host.caseInsensitiveCompare(ownHost) == .orderedSame && url.port == own.port
+  }
+
+  /// A configuration for the SDK's own sessions, without this protocol even
+  /// though the factories above add it.
+  static func excluded(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+    configuration.protocolClasses = configuration.protocolClasses?.filter { $0 != NetworkCapturingProtocol.self }
+    return configuration
   }
 
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -75,7 +97,7 @@ final class NetworkCapturingProtocol: URLProtocol, URLSessionDataDelegate {
     let mutable = (request as NSURLRequest).mutableCopy() as! NSMutableURLRequest
     URLProtocol.setProperty(true, forKey: Self.handledKey, in: mutable)
     startedAt = Date()
-    session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+    session = URLSession(configuration: Self.excluded(.default), delegate: self, delegateQueue: nil)
     proxiedTask = session?.dataTask(with: mutable as URLRequest)
     proxiedTask?.resume()
   }

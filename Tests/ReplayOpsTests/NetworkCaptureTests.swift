@@ -1,0 +1,61 @@
+#if canImport(UIKit)
+import XCTest
+@testable import ReplayOps
+
+/// The SDK's own traffic stays out of the app's network log: its uploads, its
+/// Live socket (whose address carries the project key) and any WebSocket.
+final class NetworkCaptureTests: XCTestCase {
+  override func setUp() {
+    NetworkCapturingProtocol.onRequest = { _, _, _, _, _ in }
+    NetworkCapturingProtocol.ownEndpoint = "https://replayops.example"
+  }
+
+  override func tearDown() {
+    NetworkCapturingProtocol.onRequest = nil
+    NetworkCapturingProtocol.ownEndpoint = nil
+  }
+
+  private func canInit(_ url: String) -> Bool {
+    NetworkCapturingProtocol.canInit(with: URLRequest(url: URL(string: url)!))
+  }
+
+  func testAppRequestsAreRecorded() {
+    XCTAssertTrue(canInit("https://api.shop.example/cart?id=4"))
+    XCTAssertTrue(canInit("http://10.0.2.2:8080/health"))
+  }
+
+  func testTheSdksOwnTrafficIsNot() {
+    XCTAssertFalse(canInit("https://replayops.example/v1/collect"))
+    XCTAssertFalse(canInit("https://REPLAYOPS.example/api/anything"))
+    XCTAssertFalse(canInit("wss://replayops.example/ws/live?key=ro_live_secret"))
+    // A self-hosted collector on another host still keeps its own paths out.
+    XCTAssertFalse(canInit("https://collector.other.example/v1/collect"))
+  }
+
+  func testWebSocketsAreNeverProxied() {
+    XCTAssertFalse(canInit("wss://chat.shop.example/socket"))
+    XCTAssertFalse(canInit("ws://localhost:4011/ws/live?key=k"))
+  }
+
+  func testSameHostOnAnotherPortIsTheApps() {
+    NetworkCapturingProtocol.ownEndpoint = "http://localhost:4011"
+    XCTAssertFalse(canInit("http://localhost:4011/v1/collect"))
+    XCTAssertTrue(canInit("http://localhost:3000/api/orders"))
+  }
+
+  func testNothingIsRecordedWhileNotRecording() {
+    NetworkCapturingProtocol.onRequest = nil
+    XCTAssertFalse(canInit("https://api.shop.example/cart"))
+  }
+
+  func testTheSdksSessionsDoNotCarryTheProtocol() {
+    NetworkCapturingProtocol.hookSessionConfigurations()
+    let appConfig = URLSessionConfiguration.default
+    XCTAssertTrue(appConfig.protocolClasses?.contains { $0 == NetworkCapturingProtocol.self } ?? false,
+                  "an app's own session is covered")
+    for own in [NetworkCapturingProtocol.excluded(.default), NetworkCapturingProtocol.excluded(.ephemeral)] {
+      XCTAssertFalse(own.protocolClasses?.contains { $0 == NetworkCapturingProtocol.self } ?? false)
+    }
+  }
+}
+#endif

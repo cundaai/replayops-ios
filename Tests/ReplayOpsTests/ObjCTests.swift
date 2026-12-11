@@ -10,7 +10,7 @@ final class ObjCTests: XCTestCase {
     let meta: AnyClass = try XCTUnwrap(object_getClass(sdk))
     for name in ["startWithConfig:", "stop", "optIn", "optOut", "isOptedOut", "identify:traits:",
                  "track:properties:", "log:level:", "setScreen:", "mask:", "unmask:", "instrument:",
-                 "captureError:message:", "sessionId", "sdkVersion"] {
+                 "captureError:message:", "captureErrorWithMessage:stack:", "sessionId", "sdkVersion"] {
       XCTAssertTrue(class_respondsToSelector(meta, NSSelectorFromString(name)), name)
     }
     let config: AnyClass = try XCTUnwrap(NSClassFromString("ROConfig"))
@@ -28,6 +28,7 @@ final class ObjCTests: XCTestCase {
     XCTAssertEqual(made.maskAllText, swift.maskAllText)
     XCTAssertEqual(made.live, swift.live)
     XCTAssertEqual(made.appHangThresholdMs, swift.appHangThresholdMs)
+    XCTAssertEqual(made.autoScreenNames, swift.autoScreenNames)
   }
 
   func testChangesReachTheSwiftConfig() {
@@ -36,11 +37,13 @@ final class ObjCTests: XCTestCase {
     objc.samplingRate = 0.25
     objc.environment = "staging"
     objc.live = false
+    objc.autoScreenNames = false
     let made = objc.swiftConfig
     XCTAssertTrue(made.maskAllText)
     XCTAssertEqual(made.samplingRate, 0.25)
     XCTAssertEqual(made.environment, "staging")
     XCTAssertFalse(made.live)
+    XCTAssertFalse(made.autoScreenNames)
     XCTAssertEqual(made.endpoint, "https://e")
   }
 }

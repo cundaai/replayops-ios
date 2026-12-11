@@ -63,6 +63,13 @@ public final class ReplayOpsObjC: NSObject {
     ReplayOps.captureError(error, message: message)
   }
 
+  /// A handled error whose stack the caller formats itself (the .NET package
+  /// passes the managed stack); see `ReplayOps.captureError(message:stack:)`.
+  @objc(captureErrorWithMessage:stack:)
+  public static func captureError(message: String, stack: String) {
+    ReplayOps.captureError(message: message, stack: stack)
+  }
+
   @objc public static var sessionId: String? { ReplayOps.sessionId }
 }
 
@@ -92,6 +99,7 @@ public final class ReplayOpsObjCConfig: NSObject {
   @objc public var appHangThresholdMs: Int
   @objc public var recordPerformance: Bool
   @objc public var requireConsent: Bool
+  @objc public var autoScreenNames: Bool
   @objc public var live: Bool
   @objc public var debugLogging: Bool
 
@@ -120,6 +128,7 @@ public final class ReplayOpsObjCConfig: NSObject {
     appHangThresholdMs = d.appHangThresholdMs
     recordPerformance = d.recordPerformance
     requireConsent = d.requireConsent
+    autoScreenNames = d.autoScreenNames
     live = d.live
     debugLogging = d.debugLogging
     super.init()
@@ -146,6 +155,7 @@ public final class ReplayOpsObjCConfig: NSObject {
     c.appHangThresholdMs = appHangThresholdMs
     c.recordPerformance = recordPerformance
     c.requireConsent = requireConsent
+    c.autoScreenNames = autoScreenNames
     c.live = live
     c.debugLogging = debugLogging
     return c

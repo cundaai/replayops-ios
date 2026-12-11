@@ -135,7 +135,7 @@ final class Transport {
     self.config = config
     self.outbox = outbox
     self.journal = journal
-    let cfg = URLSessionConfiguration.ephemeral
+    let cfg = NetworkCapturingProtocol.excluded(.ephemeral)
     cfg.timeoutIntervalForRequest = 15
     cfg.waitsForConnectivity = false
     session = URLSession(configuration: cfg)

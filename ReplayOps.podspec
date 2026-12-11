@@ -3,7 +3,7 @@
 # directly: pod 'ReplayOps', :podspec => '<url of this file at a tag>'.
 Pod::Spec.new do |s|
   s.name             = 'ReplayOps'
-  s.version          = '0.3.1'
+  s.version          = '0.3.2'
   s.summary          = 'Session replay, crash, hang and performance capture for iOS apps.'
   s.description      = 'Records masked screen frames, touches, screens, network calls, crashes ' \
                        '(exceptions and fatal signals), app hangs and performance for ReplayOps.'

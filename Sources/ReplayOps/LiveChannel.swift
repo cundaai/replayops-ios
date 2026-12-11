@@ -80,7 +80,7 @@ final class LiveChannel: NSObject, URLSessionWebSocketDelegate {
     guard let url = components.url else { return }
 
     Log.debug("live connecting to \(url.host ?? "?")\(url.path)")
-    let s = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+    let s = URLSession(configuration: NetworkCapturingProtocol.excluded(.default), delegate: self, delegateQueue: nil)
     let task = s.webSocketTask(with: url)
     session = s
     socket = task

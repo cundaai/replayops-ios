@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.3.1"
+  public static let sdkVersion = "0.3.2"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.
@@ -141,6 +141,14 @@ public enum ReplayOps {
     let frames = Thread.callStackReturnAddresses.dropFirst().map { UInt64(truncating: $0) }
     recorder?.captureError(message: message.map { "\($0) (\(head))" } ?? head,
                            stack: Symbolicator.reportStack(Array(frames.prefix(40))))
+  }
+
+  /// A handled error from a runtime whose stack the SDK cannot walk itself,
+  /// such as .NET: the caller passes the message and the stack as text (one
+  /// `\tat …` line per frame, as Java prints them). Same destination as
+  /// `captureError(_:message:)`.
+  public static func captureError(message: String, stack: String) {
+    recorder?.captureError(message: message, stack: String(stack.prefix(20_000)))
   }
 
   /// A heartbeat from a thread the SDK cannot watch itself, such as Flutter's
