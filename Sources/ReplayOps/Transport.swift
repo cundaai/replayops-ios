@@ -109,6 +109,7 @@ final class Transport {
   private let session: URLSession
   private let queue = DispatchQueue(label: "ai.replayops.transport")
   private let outbox: Outbox?
+  private let journal: Journal?
 
   private var pending: [ReplayEvent] = []
   /// Rough size of what is pending: frames are almost all of it.
@@ -130,9 +131,10 @@ final class Transport {
   /// Called on the transport queue after each batch is cut, with the next seq.
   var onSeq: ((Int) -> Void)?
 
-  init(config: ReplayOpsConfig, outbox: Outbox? = Outbox(directory: Storage.directory)) {
+  init(config: ReplayOpsConfig, outbox: Outbox? = Outbox(directory: Storage.directory), journal: Journal? = nil) {
     self.config = config
     self.outbox = outbox
+    self.journal = journal
     let cfg = URLSessionConfiguration.ephemeral
     cfg.timeoutIntervalForRequest = 15
     cfg.waitsForConnectivity = false
@@ -158,6 +160,7 @@ final class Transport {
 
   /// Drops everything not yet sent (opt-out).
   func discard() {
+    journal?.discard()
     queue.async {
       self.pending = []
       self.pendingBytes = 0
@@ -168,6 +171,7 @@ final class Transport {
   func enqueue(_ event: ReplayEvent) {
     queue.async {
       self.pending.append(event)
+      self.journal?.append(event.json)
       self.pendingBytes += ((event.data["image"] as? String)?.utf8.count ?? 0) + 200
       if self.pending.count >= self.config.maxBatchEvents || self.pendingBytes >= Self.maxBatchBytes {
         self.flushLocked()
@@ -194,12 +198,18 @@ final class Transport {
 
   private func flushLocked() {
     if !pending.isEmpty, let make = makeBatch {
-      let batch = make(pending, seq)
+      let batchSeq = seq
+      let batch = make(pending, batchSeq)
       seq += 1
+      journal?.cut(nextSeq: seq)
       pending = []
       pendingBytes = 0
       onSeq?(seq)
-      if let data = try? JSONSerialization.data(withJSONObject: batch.json) { post(data, file: nil) }
+      if let data = try? JSONSerialization.data(withJSONObject: batch.json) {
+        post(data, file: nil, journalSeq: batchSeq)
+      } else {
+        journal?.release(batchSeq)
+      }
     }
     let retry = memoryRetry
     memoryRetry = []
@@ -211,8 +221,13 @@ final class Transport {
     }
   }
 
-  private func post(_ data: Data, file: URL?) {
-    guard let url = URL(string: "\(config.endpoint.trimmedSlash)/v1/collect") else { return }
+  /// `journalSeq`: the batch's journal segment, released once the batch is
+  /// delivered, stored in the outbox, or rejected for good.
+  private func post(_ data: Data, file: URL?, journalSeq: Int? = nil) {
+    guard let url = URL(string: "\(config.endpoint.trimmedSlash)/v1/collect") else {
+      if let journalSeq { journal?.release(journalSeq) }
+      return
+    }
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -230,6 +245,7 @@ final class Transport {
       // malformed) — retrying can only repeat it. Anything else is transient.
       let retriable = Self.isRetriable(status: status, failed: error != nil)
       self.queue.async {
+        defer { if let journalSeq { self.journal?.release(journalSeq) } }
         if let file {
           self.inFlight.remove(file.lastPathComponent)
           if retriable { self.outbox?.failed(file) } else { self.outbox?.remove(file) }

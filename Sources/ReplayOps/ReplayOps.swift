@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.2.0"
+  public static let sdkVersion = "0.2.1"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.
@@ -131,6 +131,20 @@ public enum ReplayOps {
   /// own frame timings). Shown in the replay's vitals panel.
   public static func recordVital(_ metric: String, value: Double) {
     recorder?.recordVital(metric, value: value)
+  }
+
+  /// A heartbeat from a thread the SDK cannot watch itself, such as Flutter's
+  /// Dart UI isolate or React Native's JS thread: call it from that thread
+  /// every 250 ms while the app is in the foreground. A gap past
+  /// `appHangThresholdMs` is reported as a hang of `thread` (Error Inbox, type
+  /// CRASH). The Flutter and React Native packages do this for you.
+  public static func heartbeat(thread: String) {
+    recorder?.heartbeat(thread: thread)
+  }
+
+  /// The thread stops beating on purpose (the app went to the background).
+  public static func pauseHeartbeat(thread: String) {
+    recorder?.pauseHeartbeat(thread: thread)
   }
 
   /// The current session id, for correlating with your own logs.

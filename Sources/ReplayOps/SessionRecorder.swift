@@ -8,6 +8,7 @@ final class SessionRecorder {
   private let privacy: PrivacyRegistry
   private let capturer: FrameCapturer
   private let transport: Transport
+  private let journal = Journal(directory: Storage.directory)
   private let anonymousId: String
 
   private var userId: String?
@@ -19,6 +20,13 @@ final class SessionRecorder {
   private var lastFrameAt: TimeInterval = 0
   private var observers: [NSObjectProtocol] = []
   private var hangDetector: HangDetector?
+  /// Watchdogs for threads that beat on their own (Dart UI isolate, JS thread), by name.
+  private var watchdogs: [String: ThreadWatchdog] = [:]
+  private lazy var hangs = HangArbiter { [weak self] thread, durationMs, stack in
+    self?.reportHang(thread: thread, durationMs: durationMs, stack: stack)
+  }
+  private let watchdogLock = NSLock()
+  private var recording = false
   private var performance: PerformanceMonitor?
   private var seq = 0
 
@@ -35,7 +43,7 @@ final class SessionRecorder {
     self.config = config
     self.privacy = privacy
     self.capturer = FrameCapturer(config: config, privacy: privacy)
-    self.transport = Transport(config: config)
+    self.transport = Transport(config: config, journal: journal)
 
     if let saved = UserDefaults.standard.string(forKey: Self.anonymousIdKey) {
       anonymousId = saved
@@ -57,7 +65,10 @@ final class SessionRecorder {
     }
     // Read before anything can overwrite it: the previous launch's crash.
     if let report = CrashCapture.takePendingReport() { sendCrashReport(report) }
+    recoverJournal()
+    updateCrashContext()
     transport.start()
+    watchdogLock.lock(); recording = true; watchdogLock.unlock()
 
     TouchTracker.install()
     ScreenTracker.install()
@@ -100,6 +111,11 @@ final class SessionRecorder {
     CrashCapture.uninstall()
     hangDetector?.stop()
     hangDetector = nil
+    watchdogLock.lock()
+    recording = false
+    watchdogs.values.forEach { $0.stop() }
+    watchdogs = [:]
+    watchdogLock.unlock()
     performance?.stop()
     performance = nil
     frameTimer?.invalidate()
@@ -219,8 +235,8 @@ final class SessionRecorder {
     updateCrashContext()
   }
 
+  /// Context for a crash report or a leftover batch: who, where, which batch.
   private func updateCrashContext() {
-    guard config.recordCrashes else { return }
     var context: [String: Any] = [
       "sessionId": sessionId,
       "seq": seq,
@@ -230,7 +246,30 @@ final class SessionRecorder {
     ]
     if let userId { context["userId"] = String(userId.prefix(200)) }
     if let release = config.releaseVersion { context["release"] = release }
-    CrashCapture.setContext(context)
+    journal?.context = context
+    if config.recordCrashes { CrashCapture.setContext(context) }
+  }
+
+  /// Sends the batches earlier launches recorded but never sent: the seconds
+  /// before a crash, the system ending the app, or the user swiping it away.
+  /// Each goes under its own session and batch number.
+  private func recoverJournal() {
+    for orphan in journal?.takeOrphans() ?? [] {
+      Log.debug("sending \(orphan.events.count) unsent events from an earlier launch")
+      transport.enqueueBatch(filedUnder(orphan.context, events: orphan.events, seq: orphan.seq).json)
+    }
+  }
+
+  /// A batch for the session described by `ctx` (an earlier launch), falling back to this one.
+  private func filedUnder(_ ctx: [String: Any], events: [ReplayEvent], seq: Int) -> EventBatch {
+    let screen = (ctx["screen"] as? String) ?? currentScreen
+    var batch = batch(events: events, seq: seq)
+    batch.sessionId = (ctx["sessionId"] as? String) ?? sessionId
+    batch.userId = (ctx["userId"] as? String) ?? userId
+    batch.entryScreen = (ctx["entry"] as? String) ?? screen
+    batch.currentScreen = screen
+    if let release = ctx["release"] as? String { batch.releaseVersion = release }
+    return batch
   }
 
   /// Files the previous launch's crash under the session it ended, at the
@@ -238,37 +277,61 @@ final class SessionRecorder {
   private func sendCrashReport(_ report: CrashReport) {
     let stack = report.stack { address, image in Symbolicator.symbol(at: address, in: image) }
     let ctx = report.context
-    let crashedSession = (ctx["sessionId"] as? String) ?? sessionId
     let crashedSeq = (ctx["seq"] as? Int) ?? 0
-    let screen = (ctx["screen"] as? String) ?? currentScreen
     let event = ReplayEvent(
       type: .plugin,
       timestamp: report.timeMs > 0 ? report.timeMs : Clock.nowMs(),
       data: ["plugin": PluginName.error,
              "payload": ["kind": report.kind, "message": report.message, "stack": stack]]
     )
-    var batch = batch(events: [event], seq: Self.crashReportSeqBase + crashedSeq)
-    batch.sessionId = crashedSession
-    batch.userId = (ctx["userId"] as? String) ?? userId
-    batch.entryScreen = (ctx["entry"] as? String) ?? screen
-    batch.currentScreen = screen
-    if let release = ctx["release"] as? String { batch.releaseVersion = release }
+    let batch = filedUnder(ctx, events: [event], seq: Self.crashReportSeqBase + crashedSeq)
     Log.debug("sending crash from previous launch: \(report.message)")
     transport.enqueueBatch(batch.json)
   }
 
   private func startHangDetection() {
     let detector = HangDetector(thresholdMs: config.appHangThresholdMs) { [weak self] durationMs, stack in
-      let seconds = String(format: "%.1f", Double(durationMs) / 1000)
-      self?.plugin(PluginName.error, [
-        "kind": "hang",
-        "message": "App hang: main thread blocked for \(seconds) s",
-        "stack": stack,
-        "durationMs": durationMs,
-      ])
+      self?.hangs.submit(thread: HangArbiter.mainThread, endMs: Clock.nowMs(), durationMs: durationMs, stack: stack)
     }
     detector.start()
     hangDetector = detector
+  }
+
+  func heartbeat(thread: String) {
+    guard config.recordHangs else { return }
+    let name = String(thread.prefix(60))
+    watchdogLock.lock()
+    guard recording else { watchdogLock.unlock(); return }
+    let watchdog = watchdogs[name] ?? {
+      let w = ThreadWatchdog(thresholdMs: config.appHangThresholdMs) { [weak self] ms in
+        self?.hangs.submit(thread: name, endMs: Clock.nowMs(), durationMs: ms, stack: "")
+      }
+      w.start()
+      watchdogs[name] = w
+      return w
+    }()
+    watchdogLock.unlock()
+    watchdog.beat()
+  }
+
+  func pauseHeartbeat(thread: String) {
+    watchdogLock.lock(); let w = watchdogs[String(thread.prefix(60))]; watchdogLock.unlock()
+    w?.pause()
+  }
+
+  private func pauseWatchdogs() {
+    watchdogLock.lock(); let all = Array(watchdogs.values); watchdogLock.unlock()
+    all.forEach { $0.pause() }
+  }
+
+  private func reportHang(thread: String, durationMs: Int, stack: String) {
+    let seconds = String(format: "%.1f", Double(durationMs) / 1000)
+    plugin(PluginName.error, [
+      "kind": "hang",
+      "message": "App hang: \(thread.prefix(60)) blocked for \(seconds) s",
+      "stack": stack,
+      "durationMs": durationMs,
+    ])
   }
 
   private func startPerformance() {
@@ -383,6 +446,7 @@ final class SessionRecorder {
       // Backgrounding can be the last thing that happens to the app, so take a
       // final frame and push everything now rather than on the next tick.
       self?.hangDetector?.setPaused(true)
+      self?.pauseWatchdogs()
       self?.performance?.setActive(false)
       self?.captureFrame(force: true)
       self?.transport.flush()
