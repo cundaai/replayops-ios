@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.3.0"
+  public static let sdkVersion = "0.3.1"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.

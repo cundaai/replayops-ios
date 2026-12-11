@@ -1,10 +1,10 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.3.0'   # CocoaPods (trunk is read-only since 2.12.2026)
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.3.1'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
-.package(url: "https://github.com/cundaai/replayops-ios", from: "0.3.0")   // Swift Package Manager
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.3.1")   // Swift Package Manager
 ```
 
 Session replay for native iOS apps. A UIKit/SwiftUI app has no DOM, so instead
@@ -22,6 +22,17 @@ var config = ReplayOpsConfig(
 )
 ReplayOps.start(config)
 ReplayOps.identify(userId: "u_42", traits: ["plan": "pro"])
+```
+
+Objective-C apps use `ROReplayOps` and `ROConfig`, which forward to the same SDK:
+
+```objc
+@import ReplayOps;
+
+ROConfig *config = [[ROConfig alloc] initWithProjectId:@"…" apiKey:@"ro_live_…"
+                                              endpoint:@"https://replayops.ai"];
+[ROReplayOps startWithConfig:config];
+[ROReplayOps identify:@"u_42" traits:@{@"plan": @"pro"}];
 ```
 
 ## What is captured
