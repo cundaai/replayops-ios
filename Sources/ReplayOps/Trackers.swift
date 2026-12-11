@@ -72,15 +72,31 @@ extension UIWindow {
 final class ScreenTracker {
   static let shared = ScreenTracker()
   var onScreen: ((String) -> Void)?
+  /// A screen of the app was popped or dismissed: the user went back.
+  var onBack: (() -> Void)?
   private(set) var current = "Launch"
   private static var installed = false
 
   static func install() {
     guard !installed else { return }
     installed = true
-    let original = class_getInstanceMethod(UIViewController.self, #selector(UIViewController.viewDidAppear(_:)))
-    let replacement = class_getInstanceMethod(UIViewController.self, #selector(UIViewController.ro_viewDidAppear(_:)))
+    swap(#selector(UIViewController.viewDidAppear(_:)), #selector(UIViewController.ro_viewDidAppear(_:)))
+    swap(#selector(UIViewController.viewWillDisappear(_:)), #selector(UIViewController.ro_viewWillDisappear(_:)))
+  }
+
+  private static func swap(_ a: Selector, _ b: Selector) {
+    let original = class_getInstanceMethod(UIViewController.self, a)
+    let replacement = class_getInstanceMethod(UIViewController.self, b)
     if let original, let replacement { method_exchangeImplementations(original, replacement) }
+  }
+
+  /// Leaving a screen backwards: popped off a navigation stack (the back
+  /// button or the edge swipe) or dismissed. UIKit's own containers are skipped.
+  func leaving(_ controller: UIViewController) {
+    guard controller.isMovingFromParent || controller.isBeingDismissed else { return }
+    let raw = String(describing: type(of: controller))
+    if raw.hasPrefix("UI") && !raw.contains("<") { return }
+    onBack?()
   }
 
   func report(_ controller: UIViewController) {
@@ -109,6 +125,11 @@ extension UIViewController {
   @objc fileprivate func ro_viewDidAppear(_ animated: Bool) {
     ro_viewDidAppear(animated)
     ScreenTracker.shared.report(self)
+  }
+
+  @objc fileprivate func ro_viewWillDisappear(_ animated: Bool) {
+    ro_viewWillDisappear(animated)
+    ScreenTracker.shared.leaving(self)
   }
 }
 

@@ -99,6 +99,14 @@ int ro_image_for_address(uintptr_t address, const char **path, uintptr_t *header
   return 1;
 }
 
+int ro_image_bounds(uintptr_t address, uintptr_t *start, uintptr_t *end) {
+  const ro_image *img = ro_find_image(address);
+  if (!img) return 0;
+  if (start) *start = img->start;
+  if (end) *end = img->end;
+  return 1;
+}
+
 int ro_image_header_for_uuid(const uint8_t uuid[16], uintptr_t *header) {
   int n = atomic_load(&g_image_count);
   for (int i = 0; i < n; i++) {

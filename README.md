@@ -1,10 +1,10 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.2.1'   # CocoaPods (trunk is read-only since 2.12.2026)
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.3.0'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
-.package(url: "https://github.com/cundaai/replayops-ios", from: "0.2.1")   // Swift Package Manager
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.3.0")   // Swift Package Manager
 ```
 
 Session replay for native iOS apps. A UIKit/SwiftUI app has no DOM, so instead
@@ -133,14 +133,28 @@ Frames inside a closure say so (`closure #1 in …`), which is often the whole
 answer, and system frames and unreadable symbols are left exactly as they were:
 the frame number, binary and address still identify them.
 
+### Release builds (stripped)
+
+An App Store or TestFlight build is stripped of its symbol table, so the app
+can name only exported functions: its own frames arrive as
+`MyApp 0x… 0x104a00000 + 81234`. Upload the symbols from the build's dSYM and
+ReplayOps names them again:
+
+    scripts/replayops-symbols.sh build/MyApp.app.dSYM symbols/   # from this package
+
+That writes one small `<uuid>.symbols` file per binary (function names and
+addresses only, no source). Upload them on **Admin → Sourcemaps**; they are
+recognised by name. A crash finds its file by the binary's UUID, listed in the
+report's "Binary Images", so the release field is only a label and one upload
+serves every crash of that build. For a build phase or CI step, set
+`REPLAYOPS_API`, `REPLAYOPS_TOKEN`, `REPLAYOPS_ORG`, `REPLAYOPS_PROJECT` and
+`REPLAYOPS_RELEASE` and the script uploads as it goes. With Xcode Cloud or
+fastlane the dSYM is in the archive (`*.xcarchive/dSYMs/`).
+
 ## Not yet
 
-**dSYM symbolication** — the step beyond demangling: file and line numbers, and
-readable frames in an App Store build that has been *stripped* of its symbol
-table (there the frames are bare addresses). That needs a DWARF lookup
-(`atos` / `llvm-symbolizer`) against an uploaded dSYM plus the image load
-address captured at crash time. The upload pipeline already exists — Android's
-mapping files use it — so this is a remaining piece rather than a new subsystem.
+**File and line numbers** in crash frames: the uploaded symbols name the
+function, not the line. That needs the dSYM's DWARF line table on the server.
 
 **Chat and remote control** are web-only: both need an input path back into the
 app, which a screen-frame stream does not have. Live co-browsing itself works —

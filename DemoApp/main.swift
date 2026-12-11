@@ -50,7 +50,11 @@ final class CartViewController: UIViewController {
   private func exerciseNetwork() {
     URLSession.shared.dataTask(with: URL(string: "https://replayops.ai/healthz")!) { _, _, _ in }.resume()
     URLSession.shared.dataTask(with: URL(string: "https://definitely-not-a-real-host.invalid/api")!) { _, _, _ in }.resume()
+    // An app's own session, as API clients build them: recorded too (0.3.0).
+    ownSession.dataTask(with: URL(string: "https://replayops.ai/healthz?via=own-session")!) { _, _, _ in }.resume()
   }
+
+  private lazy var ownSession = URLSession(configuration: .ephemeral)
 
   /// Deliberate crash, to see exactly what the SDK captures.
   @objc private func crashOnPurpose() {
@@ -66,8 +70,9 @@ final class CartViewController: UIViewController {
     navigationController?.pushViewController(CheckoutViewController(), animated: true)
   }
 
-  /// Failures the SDK must report, chosen with RO_ACTION (0.2.0 verification):
-  /// a Swift runtime trap, a bad memory access, a blocked main thread.
+  /// Failures the SDK must report, chosen with RO_ACTION: a Swift runtime
+  /// trap, a bad memory access, a blocked main thread (0.2.0), an error the
+  /// app caught and reported (0.3.0).
   private func runAction() {
     switch ProcessInfo.processInfo.environment["RO_ACTION"] {
     case "swiftcrash":
@@ -75,6 +80,10 @@ final class CartViewController: UIViewController {
     case "segv":
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
         UnsafeMutablePointer<Int>(bitPattern: 8)!.pointee = 42
+      }
+    case "captureerror":
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        ReplayOps.captureError(DemoError.cartEmpty(items: 0), message: "Checkout refused")
       }
     case "hang":
       DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -85,6 +94,8 @@ final class CartViewController: UIViewController {
       break
     }
   }
+
+  enum DemoError: Error { case cartEmpty(items: Int) }
 
   @inline(never) private func outOfRange() {
     let items = [1, 2, 3]

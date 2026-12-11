@@ -64,7 +64,9 @@ final class SessionRecorder {
       DispatchQueue.main.async { self?.seq = seq; self?.updateCrashContext() }
     }
     // Read before anything can overwrite it: the previous launch's crash.
-    if let report = CrashCapture.takePendingReport() { sendCrashReport(report) }
+    let crashReport = CrashCapture.takePendingReport()
+    if let crashReport { sendCrashReport(crashReport) }
+    if config.recordCrashes { checkPreviousTermination(hadCrash: crashReport != nil) }
     recoverJournal()
     updateCrashContext()
     transport.start()
@@ -76,6 +78,7 @@ final class SessionRecorder {
       self?.recordTouch(kind: kind, from: from, to: to, target: target)
     }
     ScreenTracker.shared.onScreen = { [weak self] name in self?.setScreen(name) }
+    ScreenTracker.shared.onBack = { [weak self] in self?.recordMarker(.back, target: nil) }
 
     if config.recordNetwork { startNetworkCapture() }
     if config.recordCrashes { startCrashCapture() }
@@ -122,6 +125,7 @@ final class SessionRecorder {
     frameTimer = nil
     TouchTracker.shared.onTouch = nil
     ScreenTracker.shared.onScreen = nil
+    ScreenTracker.shared.onBack = nil
     observers.forEach(NotificationCenter.default.removeObserver)
     observers = []
   }
@@ -222,6 +226,7 @@ final class SessionRecorder {
       self?.plugin(PluginName.network, payload)
     }
     URLProtocol.registerClass(NetworkCapturingProtocol.self)
+    NetworkCapturingProtocol.hookSessionConfigurations()
   }
 
   private func startCrashCapture() {
@@ -247,7 +252,53 @@ final class SessionRecorder {
     if let userId { context["userId"] = String(userId.prefix(200)) }
     if let release = config.releaseVersion { context["release"] = release }
     journal?.context = context
-    if config.recordCrashes { CrashCapture.setContext(context) }
+    if config.recordCrashes {
+      CrashCapture.setContext(context)
+      standing.context = context.mapValues { "\($0)" }
+      standing.footprintMB = ProcessProbe.footprintMB()
+      TerminationWatch.write(standing)
+    }
+  }
+
+  // ── terminations without a crash ──
+
+  private lazy var standing = AppStanding(
+    foreground: UIApplication.shared.applicationState == .active,
+    terminated: false,
+    appVersion: DeviceProbe.info().browserVersion,
+    osVersion: DeviceProbe.info().osVersion,
+    bootTime: TerminationWatch.bootTime(),
+    debugged: TerminationWatch.underDebugger(),
+    context: [:],
+    footprintMB: nil
+  )
+
+  /// Files the previous launch under its session when iOS ended it on screen
+  /// without a crash (memory limit, watchdog). See `TerminationWatch`.
+  private func checkPreviousTermination(hadCrash: Bool) {
+    let previous = TerminationWatch.read()
+    let lastWritten = TerminationWatch.url.flatMap {
+      try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date
+    }
+    defer { TerminationWatch.write(standing) }
+    guard let previous, TerminationWatch.endedUnexpectedly(previous: previous, now: standing, hadCrash: hadCrash),
+          let sessionIdBefore = previous.context["sessionId"] else { return }
+    let mb = previous.footprintMB.map { String(format: " Memory in use when last seen: %.0f MB.", $0) } ?? ""
+    let event = ReplayEvent(
+      type: .plugin,
+      timestamp: lastWritten.map { Int64($0.timeIntervalSince1970 * 1000) } ?? Clock.nowMs(),
+      data: ["plugin": PluginName.error, "payload": [
+        "kind": "oom",
+        "message": "The app was ended on screen without a crash: most likely out of memory, or the watchdog after a hang.\(mb)",
+        "stack": "",
+      ] as [String: Any]]
+    )
+    var ctx: [String: Any] = previous.context
+    ctx["sessionId"] = sessionIdBefore
+    let seq = Int(previous.context["seq"] ?? "") ?? 0
+    let batch = filedUnder(ctx, events: [event], seq: Self.crashReportSeqBase + seq)
+    Log.debug("previous launch ended on screen without a crash")
+    transport.enqueueBatch(batch.json)
   }
 
   /// Sends the batches earlier launches recorded but never sent: the seconds
@@ -403,6 +454,32 @@ final class SessionRecorder {
     live?.feed(event)
   }
 
+  private func setForeground(_ on: Bool) {
+    guard config.recordCrashes, standing.foreground != on else { return }
+    standing.foreground = on
+    TerminationWatch.write(standing)
+  }
+
+  /// An error the app caught itself: filed with its stack, without ending anything.
+  func captureError(message: String, stack: String) {
+    plugin(PluginName.error, ["kind": "handled", "message": String(message.prefix(1000)), "stack": stack])
+  }
+
+  /// An interaction with no position: a text field gaining focus (only that
+  /// it did, never what is typed) or going back. Read by the server to spot
+  /// forms left unfinished.
+  func recordMarker(_ kind: InteractionKind, target: String?) {
+    var data: [String: Any] = ["kind": kind.rawValue]
+    if let target { data["target"] = String(target.prefix(120)) }
+    transport.enqueue(ReplayEvent(type: .nativeInteraction, timestamp: Clock.nowMs(), data: data))
+  }
+
+  private static func fieldName(_ view: Any?) -> String? {
+    guard let view = view as? UIView else { return nil }
+    if let id = view.accessibilityIdentifier, !id.isEmpty { return id }
+    return String(describing: type(of: view))
+  }
+
   private func recordTouch(kind: InteractionKind, from: CGPoint, to: CGPoint?, target: String?) {
     var data: [String: Any] = [
       "kind": kind.rawValue,
@@ -447,6 +524,7 @@ final class SessionRecorder {
       // final frame and push everything now rather than on the next tick.
       self?.hangDetector?.setPaused(true)
       self?.pauseWatchdogs()
+      self?.setForeground(false)
       self?.performance?.setActive(false)
       self?.captureFrame(force: true)
       self?.transport.flush()
@@ -459,6 +537,23 @@ final class SessionRecorder {
       self?.capturer.invalidate()
       self?.captureFrame(force: true)
     })
+    observers.append(center.addObserver(
+      forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.setForeground(true) })
+    observers.append(center.addObserver(
+      forName: UIApplication.willTerminateNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      guard let self, self.config.recordCrashes else { return }
+      self.standing.terminated = true
+      TerminationWatch.write(self.standing)
+    })
+    // Text fields gaining focus (UITextField, UITextView, React Native's
+    // TextInput, SwiftUI's TextField): only that one did, never the content.
+    for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
+      observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+        self?.recordMarker(.keyboardInput, target: Self.fieldName(note.object))
+      })
+    }
     observers.append(center.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { [weak self] _ in

@@ -35,6 +35,9 @@ void ro_images_track(void);
 /// Returns 0 when no tracked image contains the address.
 int ro_image_for_address(uintptr_t address, const char **path, uintptr_t *header, uint8_t uuid[16]);
 
+/// The __TEXT range of the image holding `address`, as a crash report's
+/// "Binary Images" lists it. Returns 0 when no tracked image contains it.
+int ro_image_bounds(uintptr_t address, uintptr_t *start, uintptr_t *end);
 /// Load address of the image with this UUID in *this* process, so a frame from
 /// a crashed launch can be mapped onto the same binary now. Returns 0 if absent.
 int ro_image_header_for_uuid(const uint8_t uuid[16], uintptr_t *header);

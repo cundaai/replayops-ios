@@ -216,6 +216,28 @@ enum Symbolicator {
   }
 
   /// Formats the frames of a live sample.
+  /// A stack of this process with the "Binary Images" a crash report has, so
+  /// the server can name stripped frames from uploaded dSYM symbols.
+  static func reportStack(_ frames: [UInt64]) -> String {
+    ro_images_track()
+    var images: [String] = []
+    var seen = Set<UInt64>()
+    for address in frames {
+      var start: UInt = 0
+      var end: UInt = 0
+      var path: UnsafePointer<CChar>?
+      var header: UInt = 0
+      var uuid = [UInt8](repeating: 0, count: 16)
+      guard ro_image_bounds(UInt(address), &start, &end) != 0, !seen.contains(UInt64(start)),
+            ro_image_for_address(UInt(address), &path, &header, &uuid) != 0 else { continue }
+      seen.insert(UInt64(start))
+      let p = path.map { String(cString: $0) } ?? "?"
+      images.append("\(CrashReport.hex16(UInt64(start))) - \(CrashReport.hex16(UInt64(end))) \(StackFormat.name(p)) <\(CrashReport.uuidString(uuid))> \(p)")
+    }
+    let lines = stack(frames)
+    return images.isEmpty ? lines : lines + "\n\nBinary Images:\n" + images.joined(separator: "\n")
+  }
+
   static func stack(_ frames: [UInt64]) -> String {
     frames.enumerated().map { i, address in
       var path: UnsafePointer<CChar>?

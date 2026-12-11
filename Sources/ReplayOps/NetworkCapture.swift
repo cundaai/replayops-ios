@@ -16,6 +16,42 @@ import Foundation
  web SDK's per-request masking hooks.
  */
 final class NetworkCapturingProtocol: URLProtocol, URLSessionDataDelegate {
+  /**
+   `URLProtocol.registerClass` reaches only `URLSession.shared`. Most apps
+   build their own session (`URLSession(configuration: .default)`, Alamofire,
+   an API client), whose configuration lists its own protocol classes and
+   never sees a registered one. So the two factory methods every such
+   configuration comes from, `.default` and `.ephemeral`, are wrapped to put
+   this class first in the list, the design network debuggers such as
+   Wormholy and netfox use. Background configurations are left alone: they do
+   not run custom protocols.
+   */
+  static func hookSessionConfigurations() {
+    guard !configurationsHooked else { return }
+    configurationsHooked = true
+    let meta: AnyClass = object_getClass(URLSessionConfiguration.self)!
+    for (original, replacement) in [
+      ("defaultSessionConfiguration", #selector(URLSessionConfiguration.ro_defaultSessionConfiguration)),
+      ("ephemeralSessionConfiguration", #selector(URLSessionConfiguration.ro_ephemeralSessionConfiguration)),
+    ] {
+      guard let a = class_getClassMethod(meta, NSSelectorFromString(original)),
+            let b = class_getClassMethod(meta, replacement) else { continue }
+      method_exchangeImplementations(a, b)
+    }
+  }
+
+  private static var configurationsHooked = false
+
+  /// Puts this class first in a configuration's protocol list, once.
+  static func adopt(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+    var classes = configuration.protocolClasses ?? []
+    if !classes.contains(where: { $0 == NetworkCapturingProtocol.self }) {
+      classes.insert(NetworkCapturingProtocol.self, at: 0)
+      configuration.protocolClasses = classes
+    }
+    return configuration
+  }
+
   /// Set while a recording is active; nil otherwise, which also disables capture.
   static var onRequest: ((_ method: String, _ url: String, _ status: Int, _ durationMs: Int, _ error: String?) -> Void)?
 
@@ -74,6 +110,16 @@ final class NetworkCapturingProtocol: URLProtocol, URLSessionDataDelegate {
     )
     if let error { client?.urlProtocol(self, didFailWithError: error) } else { client?.urlProtocolDidFinishLoading(self) }
     session?.finishTasksAndInvalidate()
+  }
+}
+extension URLSessionConfiguration {
+  // Swizzled: each call reaches the original factory.
+  @objc class func ro_defaultSessionConfiguration() -> URLSessionConfiguration {
+    NetworkCapturingProtocol.adopt(ro_defaultSessionConfiguration())
+  }
+
+  @objc class func ro_ephemeralSessionConfiguration() -> URLSessionConfiguration {
+    NetworkCapturingProtocol.adopt(ro_ephemeralSessionConfiguration())
   }
 }
 #endif

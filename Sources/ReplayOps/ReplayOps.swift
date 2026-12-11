@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.2.1"
+  public static let sdkVersion = "0.3.0"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.
@@ -133,6 +133,16 @@ public enum ReplayOps {
     recorder?.recordVital(metric, value: value)
   }
 
+  /// An error the app caught and handled, reported with where it was caught
+  /// to the Error Inbox (among the logged errors) and the replay's Console
+  /// panel. Nothing else changes: the app keeps running as it decided to.
+  public static func captureError(_ error: Error, message: String? = nil) {
+    let head = "\(type(of: error)): \(String(describing: error))"
+    let frames = Thread.callStackReturnAddresses.dropFirst().map { UInt64(truncating: $0) }
+    recorder?.captureError(message: message.map { "\($0) (\(head))" } ?? head,
+                           stack: Symbolicator.reportStack(Array(frames.prefix(40))))
+  }
+
   /// A heartbeat from a thread the SDK cannot watch itself, such as Flutter's
   /// Dart UI isolate or React Native's JS thread: call it from that thread
   /// every 250 ms while the app is in the foreground. A gap past
@@ -140,6 +150,18 @@ public enum ReplayOps {
   /// CRASH). The Flutter and React Native packages do this for you.
   public static func heartbeat(thread: String) {
     recorder?.heartbeat(thread: thread)
+  }
+
+  /// A text field gained focus in UI the SDK cannot see (Flutter). Only that
+  /// it did is recorded, never the content; it lets the dashboard spot forms
+  /// left unfinished. Native fields are seen without this.
+  public static func recordFieldFocus(target: String? = nil) {
+    recorder?.recordMarker(.keyboardInput, target: target)
+  }
+
+  /// The user went back in UI the SDK cannot see (Flutter's navigator).
+  public static func recordBack() {
+    recorder?.recordMarker(.back, target: nil)
   }
 
   /// The thread stops beating on purpose (the app went to the background).
