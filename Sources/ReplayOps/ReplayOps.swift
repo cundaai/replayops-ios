@@ -1,0 +1,161 @@
+#if canImport(UIKit)
+import UIKit
+
+/// Session replay for native iOS apps.
+///
+/// ```swift
+/// ReplayOps.start(.init(projectId: "…", apiKey: "ro_live_…", endpoint: "https://replayops.ai"))
+/// ```
+///
+/// A native app has no DOM, so instead of a mutation stream this records what
+/// the screen actually looked like — masked and downscaled on the device —
+/// plus the touches and screen changes between frames. Capture is
+/// change-driven: an idle screen produces nothing.
+public enum ReplayOps {
+  public static let sdkVersion = "0.2.0"
+
+  private static var recorder: SessionRecorder?
+  /// The configuration `start` was given while it waited for consent.
+  private static var waitingConfig: ReplayOpsConfig?
+  /// Marking views is useful before `start` (at view-construction time), so the
+  /// registry outlives any single recording.
+  public static let privacy = PrivacyRegistry()
+
+  /// Starts recording. Safe to call more than once — later calls are ignored.
+  ///
+  /// Nothing is recorded when the user has opted out, or when
+  /// `config.requireConsent` is set and `optIn()` has not been called yet; in
+  /// that case recording starts by itself on `optIn()`.
+  public static func start(_ config: ReplayOpsConfig) {
+    guard recorder == nil else { return }
+    Log.enabled = config.debugLogging
+    switch Consent.state {
+    case .denied:
+      Log.debug("not recording: the user opted out")
+      return
+    case .unknown where config.requireConsent:
+      Log.debug("waiting for optIn() before recording")
+      waitingConfig = config
+      return
+    default:
+      break
+    }
+    guard Sampling.passes(config.samplingRate) else { return }
+    let r = SessionRecorder(config: config, privacy: privacy)
+    recorder = r
+    r.start()
+  }
+
+  /// Stops recording and flushes what has been captured so far.
+  public static func stop() {
+    recorder?.stop()
+    recorder = nil
+  }
+
+  /// The user agreed to be recorded. Remembered across launches; starts the
+  /// recording `start` was holding back.
+  public static func optIn() {
+    Consent.state = .granted
+    if let config = waitingConfig {
+      waitingConfig = nil
+      start(config)
+    }
+  }
+
+  /// The user does not want to be recorded. Remembered across launches: stops
+  /// the current recording, drops what has not been sent yet, and deletes the
+  /// anonymous id and everything else the SDK stored on the device.
+  public static func optOut() {
+    Consent.state = .denied
+    waitingConfig = nil
+    recorder?.discard()
+    recorder = nil
+    Storage.wipe()
+    SessionRecorder.forgetAnonymousId()
+  }
+
+  /// True after `optOut()` until the next `optIn()`.
+  public static var isOptedOut: Bool { Consent.state == .denied }
+
+  /// Attaches the application's own user to the session, the way `identify`
+  /// does on the web — sessions before and after keep the same anonymous id, so
+  /// the history stitches together.
+  public static func identify(userId: String, traits: [String: Any]? = nil) {
+    recorder?.identify(userId: userId, traits: traits)
+  }
+
+  /// Emits a named event onto the session timeline (funnel steps, milestones).
+  public static func track(_ name: String, properties: [String: Any] = [:]) {
+    recorder?.track(name, properties: properties)
+  }
+
+  public enum LogLevel: String { case debug, info, warn, error }
+
+  /// A line in the replay's Console panel, at the moment it happened. `.error`
+  /// lines also land in the Error Inbox, so this is the way to report an error
+  /// the app caught and handled.
+  public static func log(_ message: String, level: LogLevel = .info) {
+    recorder?.log(message, level: level.rawValue)
+  }
+
+  /// Names the current screen yourself. Screens are detected automatically from
+  /// view controllers; this is for cases where that name means nothing to a
+  /// human (a generic container, a SwiftUI hosting controller).
+  public static func setScreen(_ name: String) {
+    recorder?.setScreen(name)
+  }
+
+  /// Never capture this view's pixels. Text is masked by default; use this for
+  /// images, charts, signatures — anything that isn't text but is private.
+  public static func mask(_ view: UIView) { privacy.mask(view) }
+  public static func unmask(_ view: UIView) { privacy.unmask(view) }
+
+  /// Adds network capture to a session built from a custom configuration.
+  /// `URLSession.shared` and `.default`-based sessions are covered already.
+  public static func instrument(_ configuration: URLSessionConfiguration) {
+    var classes = configuration.protocolClasses ?? []
+    guard !classes.contains(where: { $0 == NetworkCapturingProtocol.self }) else { return }
+    classes.insert(NetworkCapturingProtocol.self, at: 0)
+    configuration.protocolClasses = classes
+  }
+
+  /// A frame rendered and already masked by an engine that draws its own
+  /// pixels (`config.frameSource = .external`, used by the Flutter plugin).
+  /// Raw RGBA, 8 bits per channel, `width`×`height` logical points.
+  public static func submitFrame(rgba: Data, width: Int, height: Int) {
+    recorder?.submitExternalFrame(rgba: rgba, width: width, height: height)
+  }
+
+  /// A performance figure measured by an engine that draws its own frames
+  /// (the Flutter plugin reports SLOW_FRAMES and FROZEN_FRAMES from Flutter's
+  /// own frame timings). Shown in the replay's vitals panel.
+  public static func recordVital(_ metric: String, value: Double) {
+    recorder?.recordVital(metric, value: value)
+  }
+
+  /// The current session id, for correlating with your own logs.
+  public static var sessionId: String? { recorder?.sessionId }
+}
+
+enum Sampling {
+  static func passes(_ rate: Double) -> Bool {
+    if rate >= 1 { return true }
+    if rate <= 0 { return false }
+    return Double.random(in: 0..<1) < rate
+  }
+}
+
+#endif
+
+import Foundation
+
+/// The user's recording choice, remembered across launches.
+enum Consent {
+  enum State: String { case unknown, granted, denied }
+  private static let key = "ai.replayops.consent"
+
+  static var state: State {
+    get { State(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .unknown }
+    set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+  }
+}

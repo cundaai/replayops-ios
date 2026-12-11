@@ -1,0 +1,148 @@
+# ReplayOps iOS SDK
+
+```ruby
+pod 'ReplayOps', '~> 0.2'                      # CocoaPods
+```
+```swift
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.2.0")   // Swift Package Manager
+```
+
+Session replay for native iOS apps. A UIKit/SwiftUI app has no DOM, so instead
+of a mutation stream this records what the screen actually looked like — masked
+and downscaled on the device — plus the touches and screen changes between
+frames.
+
+```swift
+import ReplayOps
+
+var config = ReplayOpsConfig(
+  projectId: "…",
+  apiKey: "ro_live_…",          // public, project-scoped
+  endpoint: "https://replayops.ai"
+)
+ReplayOps.start(config)
+ReplayOps.identify(userId: "u_42", traits: ["plan": "pro"])
+```
+
+## What is captured
+
+| | |
+| --- | --- |
+| Frames | Change-driven: an idle screen produces none, an unchanged one is never re-sent. ~25–30 KB per frame on a phone at the default scale/quality. |
+| Touches | Taps, double taps, long presses, scrolls and swipes, with the accessibility identifier of what was touched. |
+| Screens | From `viewDidAppear`, sent as `app://ScreenName` — they become journey steps, so funnels and path analysis work the same as on the web. |
+| Custom events | `ReplayOps.track("checkout_started", properties: [...])`. |
+
+## Privacy
+
+Masking happens **before** the image is encoded, so a masked value never exists
+in the bytes that leave the device.
+
+| Default | Behaviour |
+| ------- | --------- |
+| `maskInputs = true` | Every text field and text view is masked — typed values are the ones that are almost always personal. |
+| always on | Secure fields, and fields whose `textContentType` is a password, one-time code, card number or phone number. Not configurable. |
+| `maskAllText = false` | Labels stay readable, matching the web SDK. Turn it on for apps that show sensitive data everywhere. |
+| `maskWebViews = true` | Every `WKWebView` is covered whole: its fields are DOM elements this SDK can't see. |
+| always on | A `FlutterView` (Flutter without the `replayops_flutter` plugin) is covered whole. |
+| `ReplayOps.mask(view)` | Mark anything else — an image, a chart, a signature, a label with a card number. |
+
+### Consent (KVKK/GDPR)
+
+`config.requireConsent = true` records nothing until `ReplayOps.optIn()`.
+`ReplayOps.optOut()` stops, deletes what was not sent and the anonymous id, and
+is remembered across launches. The package ships Apple's privacy manifest
+(`PrivacyInfo.xcprivacy`). It declares no tracking; what to answer in App
+Store Connect's privacy details is in the ReplayOps documentation, "Mobile SDKs:
+store and privacy compliance".
+
+## Configuration worth knowing
+
+| Option | Default | Meaning |
+| ------ | ------- | ------- |
+| `samplingRate` | `1.0` | Fraction of launches recorded. |
+| `minFrameIntervalMs` | `400` | Floor between frames; capture is change-driven on top of it. |
+| `maxFrameIntervalMs` | `5000` | Longest a screen may go uncaptured while in use. |
+| `frameScale` / `frameQuality` | `1.0` / `0.6` | Frame resolution as a fraction of the screen's logical **points**, and JPEG quality. 1.0 is one pixel per point — the fidelity the player draws at, so the image needs no resampling. Lower it to trade legibility for bytes. |
+| `maxFrameDimension` | `1200` | Longest edge in pixels. Caps large screens; applied on top of `frameScale`, never above it. |
+| `maxBatchEvents` / `flushIntervalMs` | `12` / `10000` | Upload triggers, whichever comes first. |
+| `debugLogging` | `false` | Logs what is captured and what the collector answers. Integration only. |
+
+## Local development
+
+```bash
+swift build                    # library
+swift test                     # the pure rules, crash report parsing, hang watchdog (needs Xcode)
+Tests/CrashHandler/run.sh      # crashes real processes and checks the signal handler (macOS, CLT only)
+scripts/build-xcframework.sh   # ReplayOps.xcframework (device + simulator), for binary distribution
+```
+
+`DemoApp/` is a self-driving app used to verify the whole path against a real
+collector — it scrolls, navigates and comes back on its own, so a verification
+run needs no UI automation:
+
+```bash
+SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
+cd DemoApp
+xcrun --sdk iphonesimulator clang -c -target arm64-apple-ios17.0-simulator -isysroot "$SDK" \
+  -I ../Sources/ReplayOpsCrash/include ../Sources/ReplayOpsCrash/crash.c -o /tmp/ro-crash.o
+xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator \
+  -sdk "$SDK" -framework UIKit -framework WebKit -import-objc-header ../Sources/ReplayOpsCrash/include/ReplayOpsCrash.h \
+  main.swift ../Sources/ReplayOps/*.swift /tmp/ro-crash.o -o ReplayOpsDemo.app/ReplayOpsDemo
+
+UDID=$(xcrun simctl list devices available | grep -m1 -o '[0-9A-F-]\{36\}')
+xcrun simctl boot "$UDID"; xcrun simctl install "$UDID" ReplayOpsDemo.app
+export SIMCTL_CHILD_RO_PROJECT=… SIMCTL_CHILD_RO_KEY=… SIMCTL_CHILD_RO_ENDPOINT=… SIMCTL_CHILD_RO_AUTOPILOT=1
+xcrun simctl launch --terminate-running-process "$UDID" ai.replayops.demo
+
+# 0.2.0 failures: RO_ACTION=swiftcrash | segv | hang (launch again to send a crash)
+SIMCTL_CHILD_RO_ACTION=swiftcrash xcrun simctl launch --terminate-running-process "$UDID" ai.replayops.demo
+```
+
+## Network, crashes, hangs, performance
+
+All of them ride the channels the browser SDK uses, so a mobile request shows up
+in the replay's Network panel, a failure lands in the Error Inbox, and both
+count toward the frustration score.
+
+| | |
+| --- | --- |
+| Network | On by default. A `URLProtocol` sees requests made through `URLSession.shared` and sessions built from `.default`; for a custom configuration call `ReplayOps.instrument(config)`. **Method, URL, status and duration only** — never bodies or headers, which is where tokens live. |
+| Crashes | On by default (`recordCrashes`). Uncaught `NSException`s **and fatal signals**: Swift runtime failures (force-unwrapping nil, an out-of-range index, `fatalError`) trap with SIGTRAP, memory errors arrive as SIGSEGV/SIGBUS. A C handler (`Sources/ReplayOpsCrash`) writes the report to disk with async-signal-safe calls only; the next launch symbolicates it and files it under the session that crashed, at the moment it happened. Handlers installed before ours (another crash reporter) still run. |
+| App hangs | On by default (`recordHangs`, `appHangThresholdMs = 2000`). A watchdog thread notices the main thread not answering, samples its stack once, and reports the hang with its length when it recovers. |
+| Performance | On by default (`recordPerformance`). Every 2 s: frames per second and memory footprint. As they change: slow-frame share, frozen-frame count (over 700 ms), and launch time (process start to first screen, skipped for prewarmed launches). |
+| Logs | `ReplayOps.log("card declined", level: .error)` — the Console panel; errors also reach the Error Inbox. Memory warnings are logged by themselves. |
+
+A request that never got a response is recorded as status 0 and counts as a
+real failure — unlike the web, where a status-0 cross-origin beacon is normal.
+
+Batches that could not be sent are kept on disk (at most 30, three days) and
+sent on a later launch.
+
+## Crash symbolication
+
+Crash frames arrive with the Swift symbol already mangled into them:
+
+    3  MyApp  0x1047  $s5MyApp14CartControllerC8checkoutyyF + 136
+
+ReplayOps demangles that when you resolve the stack — **nothing to upload**:
+
+    3  MyApp  0x1047  MyApp.CartController.checkout() + 136
+
+Frames inside a closure say so (`closure #1 in …`), which is often the whole
+answer, and system frames and unreadable symbols are left exactly as they were:
+the frame number, binary and address still identify them.
+
+## Not yet
+
+**dSYM symbolication** — the step beyond demangling: file and line numbers, and
+readable frames in an App Store build that has been *stripped* of its symbol
+table (there the frames are bare addresses). That needs a DWARF lookup
+(`atos` / `llvm-symbolizer`) against an uploaded dSYM plus the image load
+address captured at crash time. The upload pipeline already exists — Android's
+mapping files use it — so this is a remaining piece rather than a new subsystem.
+
+**Chat and remote control** are web-only: both need an input path back into the
+app, which a screen-frame stream does not have. Live co-browsing itself works —
+a mobile visitor appears in the operator's Live list next to the web ones and
+streams frames while watched.
