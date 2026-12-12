@@ -16,6 +16,16 @@ final class TouchTracker {
   private var began: (point: CGPoint, time: TimeInterval)?
   private static var installed = false
 
+  /// `ReplayOps.pauseTouchTracking()`: while set, no touch is recorded at all
+  /// (not its position, its kind or what it hit). Global, so a PIN screen
+  /// that pauses before a recording starts stays paused when it does.
+  var paused: Bool {
+    get { pauseLock.lock(); defer { pauseLock.unlock() }; return isPaused }
+    set { pauseLock.lock(); isPaused = newValue; pauseLock.unlock() }
+  }
+  private var isPaused = false
+  private let pauseLock = NSLock()
+
   static func install() {
     guard !installed else { return }
     installed = true
@@ -26,6 +36,9 @@ final class TouchTracker {
 
   func handle(_ event: UIEvent, in window: UIWindow) {
     guard event.type == .touches, let touch = event.allTouches?.first else { return }
+    // A touch that began or ends while paused is dropped whole: half of a
+    // gesture still says where the finger was.
+    if paused { began = nil; return }
     let point = touch.location(in: window)
     switch touch.phase {
     case .began:

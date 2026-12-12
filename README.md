@@ -1,10 +1,10 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.4.0'   # CocoaPods (trunk is read-only since 2.12.2026)
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.5.0'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
-.package(url: "https://github.com/cundaai/replayops-ios", from: "0.4.0")   // Swift Package Manager
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.5.0")   // Swift Package Manager
 ```
 
 Session replay for native iOS apps. A UIKit/SwiftUI app has no DOM, so instead
@@ -57,6 +57,31 @@ in the bytes that leave the device.
 | `maskWebViews = true` | Every `WKWebView` is covered whole: its fields are DOM elements this SDK can't see. |
 | always on | A `FlutterView` (Flutter without the `replayops_flutter` plugin) is covered whole. |
 | `ReplayOps.mask(view)` | Mark anything else — an image, a chart, a signature, a label with a card number. |
+| `.replayOpsMask()` | The same for a SwiftUI view: `Text(account.iban).replayOpsMask()`. Covers whatever the view draws. |
+
+**SwiftUI.** `TextField`, `SecureField` and multi-line `TextField(axis: .vertical)`
+are UIKit fields underneath and masked like them (secure fields always).
+`maskAllText` also covers SwiftUI `Text`, which iOS 26 draws as bare layers
+with no view behind them; the SDK walks the layer tree to find them. Images
+and anything else private: `.replayOpsMask()`. Verified on the iOS 26.5
+simulator; see `docs/mobile-masking-test-report.md`.
+
+### PIN and OTP screens
+
+Where a finger lands on a keypad is the PIN. Pause touch recording while such a
+screen is open:
+
+```swift
+.onAppear { ReplayOps.pauseTouchTracking() }      // SwiftUI
+.onDisappear { ReplayOps.resumeTouchTracking() }
+// UIKit: viewDidAppear / viewWillDisappear; Objective-C: [ROReplayOps pauseTouchTracking]
+```
+
+While paused no touch reaches the session: no position, no kind, no target, so
+nothing in the replay, the heatmap, rage-tap detection or Live. Frames are still
+captured and masked; mask the keypad and the dots too, so a pressed key can't
+show in a frame. A gesture that began or ended while paused is dropped whole.
+The pause is not tied to a recording (it holds across `stop`/`start`).
 
 ### Consent (KVKK/GDPR)
 
@@ -98,14 +123,16 @@ cd DemoApp
 xcrun --sdk iphonesimulator clang -c -target arm64-apple-ios17.0-simulator -isysroot "$SDK" \
   -I ../Sources/ReplayOpsCrash/include ../Sources/ReplayOpsCrash/crash.c -o /tmp/ro-crash.o
 xcrun --sdk iphonesimulator swiftc -target arm64-apple-ios17.0-simulator \
-  -sdk "$SDK" -framework UIKit -framework WebKit -import-objc-header ../Sources/ReplayOpsCrash/include/ReplayOpsCrash.h \
-  main.swift ../Sources/ReplayOps/*.swift /tmp/ro-crash.o -o ReplayOpsDemo.app/ReplayOpsDemo
+  -sdk "$SDK" -framework UIKit -framework WebKit -framework SwiftUI -import-objc-header ../Sources/ReplayOpsCrash/include/ReplayOpsCrash.h \
+  main.swift SwiftUIProbe.swift ../Sources/ReplayOps/*.swift /tmp/ro-crash.o -o ReplayOpsDemo.app/ReplayOpsDemo
 
 UDID=$(xcrun simctl list devices available | grep -m1 -o '[0-9A-F-]\{36\}')
 xcrun simctl boot "$UDID"; xcrun simctl install "$UDID" ReplayOpsDemo.app
 export SIMCTL_CHILD_RO_PROJECT=… SIMCTL_CHILD_RO_KEY=… SIMCTL_CHILD_RO_ENDPOINT=… SIMCTL_CHILD_RO_AUTOPILOT=1
 xcrun simctl launch --terminate-running-process "$UDID" ai.replayops.demo
 
+# 0.5.0 SwiftUI masking: RO_SCREEN=swiftui (RO_MASK_ALL_TEXT=1 for maskAllText, RO_PIN=1 opens the
+# PIN pad, RO_DUMP_LAYERS=1 writes the window's layer classes to tmp/layers.txt for a new iOS release)
 # 0.2.0 failures: RO_ACTION=swiftcrash | segv | hang (launch again to send a crash)
 SIMCTL_CHILD_RO_ACTION=swiftcrash xcrun simctl launch --terminate-running-process "$UDID" ai.replayops.demo
 ```

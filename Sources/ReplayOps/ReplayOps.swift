@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.4.0"
+  public static let sdkVersion = "0.5.0"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.
@@ -109,6 +109,23 @@ public enum ReplayOps {
   /// images, charts, signatures — anything that isn't text but is private.
   public static func mask(_ view: UIView) { privacy.mask(view) }
   public static func unmask(_ view: UIView) { privacy.unmask(view) }
+
+  /// Stops recording touches until `resumeTouchTracking()`: for PIN pads, OTP
+  /// keypads and other screens where where a finger lands gives away what was
+  /// typed. While paused no touch reaches the session (no position, no kind,
+  /// no target), so it is missing from the replay, the heatmap, rage-tap
+  /// detection and Live. Frames are still captured and still masked; mask the
+  /// keypad itself too, so a key's pressed state can't show in a frame.
+  ///
+  /// Not tied to a recording: pausing before `start` holds for the recording
+  /// that starts later, and it stays paused across `stop`/`start`.
+  public static func pauseTouchTracking() { TouchTracker.shared.paused = true }
+
+  /// Records touches again after `pauseTouchTracking()`.
+  public static func resumeTouchTracking() { TouchTracker.shared.paused = false }
+
+  /// True between `pauseTouchTracking()` and `resumeTouchTracking()`.
+  public static var isTouchTrackingPaused: Bool { TouchTracker.shared.paused }
 
   /// Adds network capture to a session built from a custom configuration.
   /// `URLSession.shared` and `.default`-based sessions are covered already.

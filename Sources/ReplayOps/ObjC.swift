@@ -52,6 +52,11 @@ public final class ReplayOpsObjC: NSObject {
   @objc(unmask:)
   public static func unmask(_ view: UIView) { ReplayOps.unmask(view) }
 
+  /// See `ReplayOps.pauseTouchTracking()`: PIN and OTP screens.
+  @objc public static func pauseTouchTracking() { ReplayOps.pauseTouchTracking() }
+  @objc public static func resumeTouchTracking() { ReplayOps.resumeTouchTracking() }
+  @objc public static var isTouchTrackingPaused: Bool { ReplayOps.isTouchTrackingPaused }
+
   @objc(instrument:)
   public static func instrument(_ configuration: URLSessionConfiguration) {
     ReplayOps.instrument(configuration)

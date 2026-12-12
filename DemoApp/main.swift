@@ -1,6 +1,7 @@
 // A small app that exercises the SDK end to end: two screens, a masked field,
 // taps and a scroll. Used to verify that a real recording reaches the collector
 // and replays in the dashboard.
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -167,13 +168,22 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     if let q = ProcessInfo.processInfo.environment["RO_QUALITY"], let v = Double(q) {
       config.frameQuality = CGFloat(v)
     }
+    if ProcessInfo.processInfo.environment["RO_MASK_ALL_TEXT"] == "1" { config.maskAllText = true }
     ReplayOps.start(config)
     NSLog("[demo] session=%@", ReplayOps.sessionId ?? "nil")
     ReplayOps.identify(userId: "demo-user", traits: ["email": "demo@example.com"])
 
     window = UIWindow(frame: UIScreen.main.bounds)
-    window?.rootViewController = UINavigationController(rootViewController: CartViewController())
+    // RO_SCREEN=swiftui: the SwiftUI masking probe (SwiftUIProbe.swift).
+    if ProcessInfo.processInfo.environment["RO_SCREEN"] == "swiftui" {
+      window?.rootViewController = UIHostingController(rootView: SwiftUIProbe())
+    } else {
+      window?.rootViewController = UINavigationController(rootViewController: CartViewController())
+    }
     window?.makeKeyAndVisible()
+    if ProcessInfo.processInfo.environment["RO_DUMP_LAYERS"] == "1", let window {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { LayerDump.dump(window) }
+    }
     return true
   }
 }

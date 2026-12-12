@@ -135,7 +135,7 @@ final class Transport {
     self.config = config
     self.outbox = outbox
     self.journal = journal
-    let cfg = NetworkCapturingProtocol.excluded(.ephemeral)
+    let cfg = sdkSessionConfiguration()
     cfg.timeoutIntervalForRequest = 15
     cfg.waitsForConnectivity = false
     session = URLSession(configuration: cfg)
@@ -266,4 +266,15 @@ final class Transport {
 
 extension String {
   var trimmedSlash: String { hasSuffix("/") ? String(dropLast()) : self }
+}
+
+/// A configuration for the SDK's own sessions: never through the network
+/// recorder, which exists only in UIKit builds (macOS builds the package for
+/// `swift test` and `package-sdks.sh`).
+func sdkSessionConfiguration() -> URLSessionConfiguration {
+  #if canImport(UIKit)
+  return NetworkCapturingProtocol.excluded(.ephemeral)
+  #else
+  return .ephemeral
+  #endif
 }

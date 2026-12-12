@@ -46,7 +46,7 @@ final class RemotePolicy {
     var req = URLRequest(url: url, timeoutInterval: 4)
     req.setValue(config.apiKey, forHTTPHeaderField: "x-api-key")
     // Our own request: never in the app's network log.
-    let session = URLSession(configuration: NetworkCapturingProtocol.excluded(.ephemeral))
+    let session = URLSession(configuration: sdkSessionConfiguration())
     session.dataTask(with: req) { [weak self] data, response, _ in
       let ok = ((response as? HTTPURLResponse)?.statusCode ?? 0) == 200
       if ok { self?.apply(data) } else { self?.markUnavailable() }
