@@ -77,3 +77,29 @@ final class NetworkCaptureTests: XCTestCase {
   }
 }
 #endif
+
+final class RecordRequestTests: XCTestCase {
+  override func tearDown() {
+    NetworkCapturingProtocol.onRequest = nil
+    NetworkCapturingProtocol.ownEndpoint = nil
+  }
+
+  func testRecordsARequestFromAnotherHttpStackWithoutItsKey() {
+    var got: [(String, String, Int, Int, String?)] = []
+    NetworkCapturingProtocol.onRequest = { got.append(($0, $1, $2, $3, $4)) }
+    ReplayOps.recordRequest(method: "post", url: "https://api.shop.example/cart?key=secret&x=1", status: 201, durationMs: 42)
+    XCTAssertEqual(got.count, 1)
+    XCTAssertEqual(got.first?.0, "POST")
+    XCTAssertEqual(got.first?.1, "https://api.shop.example/cart?x=1")
+    XCTAssertEqual(got.first?.2, 201)
+    XCTAssertEqual(got.first?.3, 42)
+  }
+
+  func testLeavesOutTheReplayOpsEndpoint() {
+    var count = 0
+    NetworkCapturingProtocol.onRequest = { _, _, _, _, _ in count += 1 }
+    NetworkCapturingProtocol.ownEndpoint = "https://replayops.ai"
+    ReplayOps.recordRequest(method: "GET", url: "https://replayops.ai/v1/config", status: 200, durationMs: 5)
+    XCTAssertEqual(count, 0)
+  }
+}

@@ -1,10 +1,10 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.5.0'   # CocoaPods (trunk is read-only since 2.12.2026)
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.6.0'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
-.package(url: "https://github.com/cundaai/replayops-ios", from: "0.5.0")   // Swift Package Manager
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.6.0")   // Swift Package Manager
 ```
 
 > **React Native, Flutter, Android or .NET MAUI?** Use `@replayops/react-native`

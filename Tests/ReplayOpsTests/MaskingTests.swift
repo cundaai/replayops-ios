@@ -83,7 +83,9 @@ final class MaskingTests: XCTestCase {
     let rects = ReplayOps.privacy.maskedRects(in: window, maskInputs: true, maskAllText: false)
     let rect = try XCTUnwrap(rects.first, "the marked SwiftUI view must be masked")
     XCTAssertEqual(rects.count, 1)
-    XCTAssertEqual(rect.size, CGSize(width: 200, height: 50))
+    // Layout on some simulators lands a hair off (49.99999…), so compare with a tolerance.
+    XCTAssertEqual(rect.size.width, 200, accuracy: 0.5)
+    XCTAssertEqual(rect.size.height, 50, accuracy: 0.5)
     window.isHidden = true
   }
 

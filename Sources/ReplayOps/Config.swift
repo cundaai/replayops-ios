@@ -98,6 +98,11 @@ public struct ReplayOpsConfig {
   /// Frames go over the wire only while someone is actually watching.
   public var live: Bool = true
 
+  /// Show a chat panel when the operator writes to the user during Live, so
+  /// support can talk to them while watching. Set `ReplayOps.onLiveChat` to
+  /// show the messages in your own UI instead.
+  public var liveChat: Bool = true
+
   /// Logs what is captured and what the collector answers. For integration
   /// work only — leave it off in a shipped app.
   public var debugLogging: Bool = false

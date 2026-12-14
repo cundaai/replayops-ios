@@ -35,6 +35,8 @@ final class LiveChannel: NSObject, URLSessionWebSocketDelegate {
   /// Called when watching starts, so the recorder can push a frame at once
   /// instead of leaving the operator on a blank screen until the next change.
   var onWatchStart: (() -> Void)?
+  /// A chat message from the operator, on the main thread.
+  var onChat: ((String) -> Void)?
 
   init(config: ReplayOpsConfig, sessionId: String,
        identity: @escaping () -> [String: Any], meta: @escaping () -> [String: Any]) {
@@ -167,12 +169,26 @@ final class LiveChannel: NSObject, URLSessionWebSocketDelegate {
       watching = (msg["on"] as? Bool) ?? false
       Log.debug("operator \(watching ? "started" : "stopped") watching")
       if watching { onWatchStart?() }
+    case "chat":
+      guard let text = msg["text"] as? String, !text.isEmpty else { return }
+      DispatchQueue.main.async { [weak self] in self?.onChat?(text) }
     default:
-      // chat and remote control are web-only for now; ignoring them keeps the
-      // socket alive rather than treating an unknown message as an error.
+      // Remote control is web-only: a phone cannot be driven from outside the
+      // app. Ignoring it keeps the socket alive rather than treating an unknown
+      // message as an error.
       break
     }
   }
+
+  /// The user's reply to the operator, shown in the operator's chat.
+  func sendChat(_ text: String) {
+    let trimmed = String(text.prefix(4_000))
+    guard !trimmed.isEmpty else { return }
+    send(["t": "chat", "text": trimmed])
+  }
+
+  /// Exposed for tests: what the channel does with one message from the collector.
+  func handleForTest(_ text: String) { handle(text) }
 
   private func scheduleReconnect() {
     heartbeat?.invalidate()

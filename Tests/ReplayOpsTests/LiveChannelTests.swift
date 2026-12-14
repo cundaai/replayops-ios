@@ -36,5 +36,29 @@ final class LiveChannelTests: XCTestCase {
     XCTAssertTrue(URLSessionConfiguration.default.protocolClasses?.contains { $0 == NetworkCapturingProtocol.self } ?? false)
     XCTAssertFalse(LiveChannel.sessionConfiguration().protocolClasses?.contains { $0 == NetworkCapturingProtocol.self } ?? false)
   }
+
+  func testHandsTheOperatorsChatToTheAppOnTheMainThread() {
+    let channel = LiveChannel(config: ReplayOpsConfig(projectId: "p", apiKey: "k", endpoint: "http://localhost:4100"),
+                              sessionId: "s", identity: { [:] }, meta: { [:] })
+    let got = expectation(description: "chat")
+    channel.onChat = { text in
+      XCTAssertTrue(Thread.isMainThread)
+      XCTAssertEqual(text, "Hi, I can see the cart. Tap Pay once more?")
+      got.fulfill()
+    }
+    channel.handleForTest(#"{"t":"chat","text":"Hi, I can see the cart. Tap Pay once more?"}"#)
+    channel.handleForTest(#"{"t":"chat","text":""}"#) // empty: ignored
+    channel.handleForTest(#"{"t":"control-cmd","cmd":{}}"#) // remote control: ignored on a phone
+    wait(for: [got], timeout: 2)
+  }
+
+  @MainActor
+  func testTheChatPanelKeepsTheLatestLines() {
+    let panel = LiveChatPanel()
+    for n in 0..<10 { panel.append(fromOperator: n % 2 == 0, "line \(n)") }
+    XCTAssertEqual(panel.lines.count, LiveChatPanel.maxLines)
+    XCTAssertEqual(panel.lines.last?.text, "line 9")
+    XCTAssertEqual(panel.lines.last?.fromOperator, false)
+  }
 }
 #endif

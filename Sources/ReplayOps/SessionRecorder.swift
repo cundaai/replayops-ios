@@ -203,9 +203,17 @@ final class SessionRecorder {
       self?.capturer.invalidate()
       if self?.config.frameSource == .window { self?.captureFrame(force: true) }
     }
+    channel.onChat = { text in ReplayOps.deliverLiveChat(text) }
     channel.start()
     live = channel
   }
+
+  /// The user's reply to the operator during Live.
+  func sendLiveChat(_ text: String) {
+    live?.sendChat(text)
+  }
+
+  var liveChatEnabled: Bool { config.liveChat }
 
   // ── auxiliary telemetry ──
 

@@ -23,6 +23,16 @@ public final class ReplayOpsObjC: NSObject {
   public static func start(_ config: ReplayOpsObjCConfig) { ReplayOps.start(config.swiftConfig) }
 
   @objc public static func stop() { ReplayOps.stop() }
+
+  /// The user's reply to the operator watching this session during Live.
+  @objc(sendLiveChat:)
+  public static func sendLiveChat(_ text: String) { ReplayOps.sendLiveChat(text) }
+
+  /// Messages the operator writes during Live; nil shows the SDK's own chat panel.
+  @objc public static var onLiveChat: ((String) -> Void)? {
+    get { ReplayOps.onLiveChat }
+    set { ReplayOps.onLiveChat = newValue }
+  }
   @objc public static func optIn() { ReplayOps.optIn() }
   @objc public static func optOut() { ReplayOps.optOut() }
   @objc public static var isOptedOut: Bool { ReplayOps.isOptedOut }
@@ -106,6 +116,7 @@ public final class ReplayOpsObjCConfig: NSObject {
   @objc public var requireConsent: Bool
   @objc public var autoScreenNames: Bool
   @objc public var live: Bool
+  @objc public var liveChat: Bool
   @objc public var debugLogging: Bool
 
   @objc(initWithProjectId:apiKey:endpoint:)
@@ -135,6 +146,7 @@ public final class ReplayOpsObjCConfig: NSObject {
     requireConsent = d.requireConsent
     autoScreenNames = d.autoScreenNames
     live = d.live
+    liveChat = d.liveChat
     debugLogging = d.debugLogging
     super.init()
   }
@@ -162,6 +174,7 @@ public final class ReplayOpsObjCConfig: NSObject {
     c.requireConsent = requireConsent
     c.autoScreenNames = autoScreenNames
     c.live = live
+    c.liveChat = liveChat
     c.debugLogging = debugLogging
     return c
   }

@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.5.0"
+  public static let sdkVersion = "0.6.0"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.
@@ -105,6 +105,24 @@ public enum ReplayOps {
     recorder?.setScreen(name)
   }
 
+  /// Messages the operator writes to the user during Live. Set it to show them
+  /// in your own UI (and reply with `sendLiveChat`); left nil, the SDK shows its
+  /// own chat panel unless `ReplayOpsConfig.liveChat` is off.
+  public static var onLiveChat: ((String) -> Void)?
+
+  /// Sends the user's reply to the operator watching this session.
+  public static func sendLiveChat(_ text: String) {
+    recorder?.sendLiveChat(text)
+  }
+
+  static func deliverLiveChat(_ text: String) {
+    if let handler = onLiveChat { return handler(text) }
+    guard recorder?.liveChatEnabled == true else { return }
+    Task { @MainActor in
+      LiveChatPanel.shared.show(operatorMessage: text) { reply in ReplayOps.sendLiveChat(reply) }
+    }
+  }
+
   /// Never capture this view's pixels. Text is masked by default; use this for
   /// images, charts, signatures — anything that isn't text but is private.
   public static func mask(_ view: UIView) { privacy.mask(view) }
@@ -126,6 +144,16 @@ public enum ReplayOps {
 
   /// True between `pauseTouchTracking()` and `resumeTouchTracking()`.
   public static var isTouchTrackingPaused: Bool { TouchTracker.shared.paused }
+
+  /// Records a request the SDK cannot see itself: one made by an engine with
+  /// its own HTTP stack (Dart's `HttpClient`, used by the Flutter plugin) or a
+  /// C library. Method, URL, status (0 when there was no response) and
+  /// duration; never headers or bodies. Requests to the ReplayOps endpoint and
+  /// any `key` query parameter are left out, as for URLSession requests.
+  public static func recordRequest(method: String, url: String, status: Int, durationMs: Int, error: String? = nil) {
+    if let parsed = URL(string: url), NetworkCapturingProtocol.isOwn(parsed) { return }
+    NetworkCapturingProtocol.onRequest?(method.uppercased(), NetworkCapturingProtocol.redacted(url), status, durationMs, error)
+  }
 
   /// Adds network capture to a session built from a custom configuration.
   /// `URLSession.shared` and `.default`-based sessions are covered already.
