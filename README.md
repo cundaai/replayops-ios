@@ -7,6 +7,12 @@ pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag =>
 .package(url: "https://github.com/cundaai/replayops-ios", from: "0.5.0")   // Swift Package Manager
 ```
 
+> **React Native, Flutter, Android or .NET MAUI?** Use `@replayops/react-native`
+> (npm), `replayops_flutter` (pub.dev), `ai.replayops:replayops-android` (Maven
+> Central) or `ReplayOps.Maui` (NuGet); they bring this SDK with them on iOS.
+> Every platform step by step, including what React Native and Flutter apps need
+> on Android: [replayops.ai/docs/mobile](https://replayops.ai/docs/mobile).
+
 Session replay for native iOS apps. A UIKit/SwiftUI app has no DOM, so instead
 of a mutation stream this records what the screen actually looked like — masked
 and downscaled on the device — plus the touches and screen changes between
