@@ -65,18 +65,26 @@ final class NetworkCaptureTests: XCTestCase {
     XCTAssertTrue(canInit("http://collector.local:8080/health"))
   }
 
-  func testRecordedUrlsDropTheKeyParameter() {
+  func testRecordedUrlsKeepQueryNamesAndMaskValues() {
     XCTAssertEqual(NetworkCapturingProtocol.redacted("ws://localhost:4100/ws/live?key=ro_live_secret"),
-                   "ws://localhost:4100/ws/live")
-    XCTAssertEqual(NetworkCapturingProtocol.redacted("https://api.shop.example/search?q=shoes&KEY=abc&page=2"),
-                   "https://api.shop.example/search?q=shoes&page=2")
-    XCTAssertEqual(NetworkCapturingProtocol.redacted("https://api.shop.example/cart?id=4"),
-                   "https://api.shop.example/cart?id=4")
-    XCTAssertEqual(NetworkCapturingProtocol.redacted("https://api.shop.example/a?monkey=1"),
-                   "https://api.shop.example/a?monkey=1")
+                   "ws://localhost:4100/ws/live?key=***")
+    XCTAssertEqual(NetworkCapturingProtocol.redacted("https://api.shop.example/x?email=a%40b.co&token=abc&empty=&flag"),
+                   "https://api.shop.example/x?email=***&token=***&empty=&flag")
+    XCTAssertEqual(NetworkCapturingProtocol.redacted("https://ann:pw@api.shop.example/cart/4#access_token=1"),
+                   "https://api.shop.example/cart/4")
+    XCTAssertEqual(NetworkCapturingProtocol.redacted("https://api.shop.example/cart/4"),
+                   "https://api.shop.example/cart/4")
+  }
+
+  func testAFatalErrorNotedByAnotherRuntimeNamesTheCrash() {
+    let report = CrashReport.parse(["replayops-crash 1", "signal 6 SIGABRT", "reason-begin",
+                                    "System.InvalidOperationException: cart is empty", "\tat Shop.Cart.Pay(Cart.cs:12)",
+                                    "reason-end", "frames", "images", "end"].joined(separator: "\n"))
+    XCTAssertEqual(report?.message, "System.InvalidOperationException: cart is empty")
+    XCTAssertEqual(report?.kind, "crash")
+    XCTAssertTrue(report?.stack { _, _ in nil }.hasPrefix("\tat Shop.Cart.Pay(Cart.cs:12)") ?? false)
   }
 }
-#endif
 
 final class RecordRequestTests: XCTestCase {
   override func tearDown() {
@@ -84,13 +92,13 @@ final class RecordRequestTests: XCTestCase {
     NetworkCapturingProtocol.ownEndpoint = nil
   }
 
-  func testRecordsARequestFromAnotherHttpStackWithoutItsKey() {
+  func testRecordsARequestFromAnotherHttpStackWithItsValuesMasked() {
     var got: [(String, String, Int, Int, String?)] = []
     NetworkCapturingProtocol.onRequest = { got.append(($0, $1, $2, $3, $4)) }
     ReplayOps.recordRequest(method: "post", url: "https://api.shop.example/cart?key=secret&x=1", status: 201, durationMs: 42)
     XCTAssertEqual(got.count, 1)
     XCTAssertEqual(got.first?.0, "POST")
-    XCTAssertEqual(got.first?.1, "https://api.shop.example/cart?x=1")
+    XCTAssertEqual(got.first?.1, "https://api.shop.example/cart?key=***&x=***")
     XCTAssertEqual(got.first?.2, 201)
     XCTAssertEqual(got.first?.3, 42)
   }
@@ -103,3 +111,4 @@ final class RecordRequestTests: XCTestCase {
     XCTAssertEqual(count, 0)
   }
 }
+#endif

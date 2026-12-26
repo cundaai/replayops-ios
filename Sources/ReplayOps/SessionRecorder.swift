@@ -75,6 +75,7 @@ final class SessionRecorder {
 
     TouchTracker.install()
     ScreenTracker.install()
+    TouchTracker.shared.maskAllText = config.maskAllText
     TouchTracker.shared.onTouch = { [weak self] kind, from, to, target in
       self?.recordTouch(kind: kind, from: from, to: to, target: target)
     }
@@ -356,6 +357,8 @@ final class SessionRecorder {
     let detector = HangDetector(thresholdMs: config.appHangThresholdMs) { [weak self] durationMs, stack in
       self?.hangs.submit(thread: HangArbiter.mainThread, endMs: Clock.nowMs(), durationMs: durationMs, stack: stack)
     }
+    // iOS may launch the app ahead of time and suspend it: no hang until it is on screen.
+    if UIApplication.shared.applicationState == .background { detector.setPaused(true) }
     detector.start()
     hangDetector = detector
   }
@@ -425,16 +428,28 @@ final class SessionRecorder {
     frameTimer = timer
   }
 
+  /// An unchanged screen is sent again only to an operator watching live, whose
+  /// picture may have been lost on the way; a recording needs it once.
+  private func resendDue(_ now: TimeInterval) -> Bool {
+    Self.resendDue(watching: live?.watching == true, sinceLastMs: (now - lastFrameAt) * 1000,
+                   everyMs: config.maxFrameIntervalMs)
+  }
+
+  static func resendDue(watching: Bool, sinceLastMs: Double, everyMs: Int) -> Bool {
+    watching && sinceLastMs >= Double(everyMs)
+  }
+
   /// Rendering a view hierarchy is main-thread work by definition, so the whole
   /// capture hops there rather than half of it.
   private func captureFrame(force: Bool) {
     guard config.frameSource == .window else { return }
     Task { @MainActor [weak self] in
+      let measured = self?.capturer.measure()
+      try? await Task.sleep(nanoseconds: UInt64(FrameCapturer.lead * 1e9))
       guard let self else { return }
       let now = Date().timeIntervalSince1970
-      let sinceLast = (now - self.lastFrameAt) * 1000
-      let due = sinceLast >= Double(self.config.maxFrameIntervalMs)
-      guard let frame = self.capturer.capture(force: force || due) else { return }
+      let due = self.resendDue(now)
+      guard let frame = self.capturer.capture(force: force || due, measured: measured) else { return }
       self.lastFrameAt = now
       self.emitFrame(frame)
     }
@@ -444,7 +459,7 @@ final class SessionRecorder {
   func submitExternalFrame(rgba: Data, width: Int, height: Int) {
     guard config.frameSource == .external else { return }
     let now = Date().timeIntervalSince1970
-    let due = (now - lastFrameAt) * 1000 >= Double(config.maxFrameIntervalMs)
+    let due = resendDue(now)
     guard let frame = capturer.encodeExternal(rgba: rgba, width: width, height: height, force: due) else { return }
     lastFrameAt = now
     emitFrame(frame)
@@ -551,7 +566,10 @@ final class SessionRecorder {
     })
     observers.append(center.addObserver(
       forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
-    ) { [weak self] _ in self?.setForeground(true) })
+    ) { [weak self] _ in
+      self?.hangDetector?.setPaused(false)
+      self?.setForeground(true)
+    })
     observers.append(center.addObserver(
       forName: UIApplication.willTerminateNotification, object: nil, queue: .main
     ) { [weak self] _ in

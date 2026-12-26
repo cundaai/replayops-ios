@@ -21,6 +21,12 @@ final class FrameCapturer {
   private var renderer: UIGraphicsImageRenderer?
   private var rendererSize: CGSize = .zero
 
+  /// Since when frames have been held back because the screen is moving.
+  private var movingSince: Date?
+  /// Longer than any system transition. Past it the frame is taken anyway,
+  /// with the masks grown over the distance they moved.
+  static var longestHold: TimeInterval = 1.5
+
   init(config: ReplayOpsConfig, privacy: PrivacyRegistry, policy: RemotePolicy = RemotePolicy()) {
     self.config = config
     self.privacy = privacy
@@ -34,13 +40,43 @@ final class FrameCapturer {
     let height: Int
   }
 
-  /// Captures the key window. Returns nil when nothing changed since the last
+  /// How long before the pixels `measure` is taken: a few screen refreshes.
+  static let lead: TimeInterval = 0.05
+
+  /// Where the private views are now, for the capture that follows. The pixels
+  /// can be a refresh or two older than the view tree, so a field removed just
+  /// before a capture is still in them; only this knows where it was.
+  @MainActor
+  func measure() -> PrivacyRegistry.Regions? {
+    let windows = Self.windows()
+    return windows.isEmpty ? nil : regions(in: windows)
+  }
+
+  /// Captures the key window and the app's windows under it: a React Native
+  /// `Alert` opens in a window of its own, over the screen. Returns nil when nothing changed since the last
   /// frame, so an idle screen costs one render and no upload.
   @MainActor
-  func capture(force: Bool) -> Frame? {
-    guard let window = Self.keyWindow() else { return nil }
-    let size = window.bounds.size
+  func capture(force: Bool, measured: PrivacyRegistry.Regions? = nil) -> Frame? {
+    let windows = Self.windows()
+    guard let size = windows.first?.bounds.size else { return nil }
     guard size.width > 0, size.height > 0 else { return nil }
+
+    // What was changed in this turn of the run loop is not drawn yet: a field
+    // just removed would be in the pixels and not in the view tree.
+    CATransaction.flush()
+    // No frame in the middle of a push, pop or modal. The next tick, a moment
+    // later, shows the screen it ended on. (The approach of PostHog's
+    // MIT-licensed iOS SDK; no code is copied.)
+    let before = regions(in: windows)
+    let transitioning = windows.contains { Self.isTransitioning($0.rootViewController) }
+    if before.moving || transitioning {
+      let since = movingSince ?? Date()
+      movingSince = since
+      // A back swipe can be held for seconds; it does end.
+      if Date().timeIntervalSince(since) < Self.longestHold * (transitioning ? 6 : 1) { return nil }
+    } else {
+      movingSince = nil
+    }
 
     let scale = effectiveScale(for: size)
     let target = CGSize(width: size.width * scale, height: size.height * scale)
@@ -48,8 +84,11 @@ final class FrameCapturer {
       ctx.cgContext.scaleBy(x: scale, y: scale)
       // afterScreenUpdates: false — waiting for a commit here would stutter the
       // app on every capture, and the frame is allowed to be one tick stale.
-      window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
-      paintMasks(over: window, in: ctx.cgContext)
+      windows[0].drawHierarchy(in: windows[0].bounds, afterScreenUpdates: false)
+      for window in windows.dropFirst() { Self.picture(of: window, scale: scale).draw(in: window.frame) }
+      // All masks last, those of a covered window as well: an alert is made of
+      // glass (iOS 26), and a field under it is readable through it.
+      paint(Self.earlier(measured, before) + Self.swept(before.rects, regions(in: windows).rects), in: ctx.cgContext)
     }
 
     guard let jpeg = image.jpegData(compressionQuality: config.frameQuality) else { return nil }
@@ -87,6 +126,18 @@ final class FrameCapturer {
     return Frame(dataURI: "data:image/jpeg;base64,\(jpeg.base64EncodedString())", width: width, height: height)
   }
 
+  /// A window over another one. Drawn on its own first: `drawHierarchy` writes
+  /// its empty parts too, and would black out the window below.
+  @MainActor
+  private static func picture(of window: UIWindow, scale: CGFloat) -> UIImage {
+    let format = UIGraphicsImageRendererFormat.preferred()
+    format.opaque = false
+    format.scale = scale
+    return UIGraphicsImageRenderer(size: window.bounds.size, format: format).image { _ in
+      window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+    }
+  }
+
   /// Marks the frame dirty so the next capture is emitted even if the pixels
   /// happen to hash the same (used after a screen change).
   func invalidate() { lastSignature = nil }
@@ -106,13 +157,56 @@ final class FrameCapturer {
   /// Fills masked regions with an opaque block. Drawn in window coordinates and
   /// in the same scaled context as the hierarchy, so it lands exactly over the
   /// view no matter how it is nested or transformed.
-  @MainActor
-  private func paintMasks(over window: UIWindow, in ctx: CGContext) {
-    let regions = privacy.maskedRects(in: window, maskInputs: policy.maskInputs(configured: config.maskInputs), maskAllText: config.maskAllText,
-                                      maskWebViews: config.maskWebViews)
-    guard !regions.isEmpty else { return }
+  private func paint(_ rects: [CGRect], in ctx: CGContext) {
+    guard !rects.isEmpty else { return }
     ctx.setFillColor(UIColor(white: 0.15, alpha: 1).cgColor)
-    for rect in regions { ctx.fill(rect) }
+    // A point more on every side: scaling blends edge pixels.
+    for rect in rects { ctx.fill(rect.insetBy(dx: -1, dy: -1)) }
+  }
+
+  @MainActor
+  func regions(in windows: [UIWindow]) -> PrivacyRegistry.Regions {
+    var all = PrivacyRegistry.Regions()
+    for window in windows {
+      let own = privacy.regions(in: window, maskInputs: policy.maskInputs(configured: config.maskInputs),
+                                maskAllText: config.maskAllText, maskWebViews: config.maskWebViews)
+      all.rects += own.rects.map { $0.offsetBy(dx: window.frame.minX, dy: window.frame.minY) }
+      all.layers += own.layers
+      all.moving = all.moving || own.moving
+    }
+    return all
+  }
+
+  /// Where private views were a moment ago and are not any more. A view that
+  /// left is covered where it was; one that moved without an animation (a React
+  /// Native or SwiftUI update puts it straight in its new place) is still drawn
+  /// at the old one, so the whole way is covered.
+  static func earlier(_ measured: PrivacyRegistry.Regions?, _ now: PrivacyRegistry.Regions) -> [CGRect] {
+    guard let measured else { return [] }
+    let places = Dictionary(zip(now.layers.map(ObjectIdentifier.init), now.rects), uniquingKeysWith: { $0.union($1) })
+    return zip(measured.layers, measured.rects).compactMap { layer, was in
+      guard let place = places[ObjectIdentifier(layer)] else { return was }
+      return PrivacyRegistry.isClose(was, place) ? nil : was.union(place)
+    }
+  }
+
+  /// Masks measured before and after the pixels were drawn, joined, and grown
+  /// by how far they moved in between: the drawn position lies in that range.
+  static func swept(_ before: [CGRect], _ after: [CGRect]) -> [CGRect] {
+    guard before.count == after.count else { return before + after }
+    return zip(before, after).map { a, b in
+      let dx = max(abs(a.minX - b.minX), abs(a.maxX - b.maxX))
+      let dy = max(abs(a.minY - b.minY), abs(a.maxY - b.maxY))
+      return a.union(b).insetBy(dx: -dx, dy: -dy)
+    }
+  }
+
+  @MainActor
+  static func isTransitioning(_ controller: UIViewController?) -> Bool {
+    guard let controller else { return false }
+    return controller.transitionCoordinator != nil
+      || isTransitioning(controller.presentedViewController)
+      || controller.children.contains { isTransitioning($0) }
   }
 
   private func opaqueFormat() -> UIGraphicsImageRendererFormat {
@@ -123,6 +217,24 @@ final class FrameCapturer {
     // it draws the frame at the point size the event reports.
     format.scale = 1
     return format
+  }
+
+  /// The key window and the visible ones of its scene under it, lowest first.
+  @MainActor
+  static func windows() -> [UIWindow] { keyWindow().map { windows(upTo: $0) } ?? [] }
+
+  @MainActor
+  static func windows(upTo key: UIWindow) -> [UIWindow] {
+    let under = (key.windowScene?.windows ?? []).filter {
+      $0 !== key && $0.windowLevel.rawValue <= key.windowLevel.rawValue && PrivacyRegistry.isDrawn($0.layer) && !isKeyboard($0)
+    }
+    return under.enumerated().sorted { ($0.element.windowLevel.rawValue, $0.offset) < ($1.element.windowLevel.rawValue, $1.offset) }.map(\.element) + [key]
+  }
+
+  /// The system's windows for the keyboard are never part of a frame.
+  private static func isKeyboard(_ window: UIWindow) -> Bool {
+    let name = NSStringFromClass(type(of: window))
+    return name.contains("TextEffects") || name.contains("Keyboard")
   }
 
   @MainActor

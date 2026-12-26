@@ -9,6 +9,12 @@ final class LiveChannelTests: XCTestCase {
     LiveChannel.socketURL(endpoint: endpoint, apiKey: key)?.absoluteString
   }
 
+  func testAnUnchangedScreenIsSentAgainOnlyToSomeoneWatching() {
+    XCTAssertFalse(SessionRecorder.resendDue(watching: false, sinceLastMs: 60_000, everyMs: 5_000))
+    XCTAssertFalse(SessionRecorder.resendDue(watching: true, sinceLastMs: 4_999, everyMs: 5_000))
+    XCTAssertTrue(SessionRecorder.resendDue(watching: true, sinceLastMs: 5_000, everyMs: 5_000))
+  }
+
   func testKeepsHostPortAndScheme() {
     XCTAssertEqual(url("http://localhost:4100"), "ws://localhost:4100/ws/live?key=ro_live_k")
     XCTAssertEqual(url("http://localhost:4100/"), "ws://localhost:4100/ws/live?key=ro_live_k")

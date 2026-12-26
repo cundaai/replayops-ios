@@ -194,9 +194,11 @@ int ro_backtrace_main_thread(uintptr_t *out, int max) {
   // without a frame record. Add it when it belongs to a different function
   // than pc and is not already the next frame. dladdr is safe again here.
   lr = ro_strip_pointer(lr);
-  if (n >= 1 && lr && n < max && (n < 2 || out[1] != lr)) {
+  if (n >= 1 && max >= 2 && lr && (n < 2 || out[1] != lr)) {
     Dl_info a, b;
     if (dladdr((void *)out[0], &a) && dladdr((void *)lr, &b) && a.dli_saddr != b.dli_saddr) {
+      // A stack that filled the buffer gives up its outermost frame for it.
+      if (n == max) n--;
       memmove(&out[2], &out[1], (size_t)(n - 1) * sizeof(uintptr_t));
       out[1] = lr;
       n++;

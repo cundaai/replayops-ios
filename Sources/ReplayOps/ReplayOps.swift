@@ -12,7 +12,7 @@ import UIKit
 /// plus the touches and screen changes between frames. Capture is
 /// change-driven: an idle screen produces nothing.
 public enum ReplayOps {
-  public static let sdkVersion = "0.6.0"
+  public static let sdkVersion = "0.6.1"
 
   private static var recorder: SessionRecorder?
   /// The configuration `start` was given while it waited for consent.
@@ -101,7 +101,9 @@ public enum ReplayOps {
   /// Names the current screen yourself. Screens are detected automatically from
   /// view controllers; this is for cases where that name means nothing to a
   /// human (a generic container, a SwiftUI hosting controller).
+  /// The name stays with the screen in front: coming back to it uses the same name.
   public static func setScreen(_ name: String) {
+    if Thread.isMainThread { ScreenTracker.shared.named(name) } else { DispatchQueue.main.async { ScreenTracker.shared.named(name) } }
     recorder?.setScreen(name)
   }
 
@@ -123,8 +125,15 @@ public enum ReplayOps {
     }
   }
 
-  /// Never capture this view's pixels. Text is masked by default; use this for
-  /// images, charts, signatures — anything that isn't text but is private.
+  static let names = NameRegistry()
+
+  /// The name a tap on this view gets in the replay's steps, instead of its
+  /// accessibility identifier or title. SwiftUI: `.replayOpsName("Pay")`.
+  @MainActor
+  public static func setName(_ name: String?, for view: UIView) { names.set(name, for: view) }
+
+  /// Never capture this view's pixels. What the user types is masked by
+  /// default; use this for labels, images, charts, signatures.
   public static func mask(_ view: UIView) { privacy.mask(view) }
   public static func unmask(_ view: UIView) { privacy.unmask(view) }
 
@@ -194,6 +203,14 @@ public enum ReplayOps {
   /// `captureError(_:message:)`.
   public static func captureError(message: String, stack: String) {
     recorder?.captureError(message: message, stack: String(stack.prefix(20_000)))
+  }
+
+  /// An exception that is about to end the app, from a runtime whose stack the
+  /// SDK cannot walk (.NET). The crash report then carries this message and
+  /// stack instead of a bare SIGABRT. Safe to call right before the abort: it
+  /// writes nothing itself.
+  public static func noteFatalError(message: String, stack: String) {
+    CrashCapture.note(message: String(message.prefix(1000)), stack: String(stack.prefix(20_000)))
   }
 
   /// A heartbeat from a thread the SDK cannot watch itself, such as Flutter's

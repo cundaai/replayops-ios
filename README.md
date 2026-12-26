@@ -1,10 +1,10 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.6.0'   # CocoaPods (trunk is read-only since 2.12.2026)
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.6.1'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
-.package(url: "https://github.com/cundaai/replayops-ios", from: "0.6.0")   // Swift Package Manager
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.6.1")   // Swift Package Manager
 ```
 
 > **React Native, Flutter, Android or .NET MAUI?** Use `@replayops/react-native`
@@ -46,8 +46,8 @@ ROConfig *config = [[ROConfig alloc] initWithProjectId:@"…" apiKey:@"ro_live_�
 | | |
 | --- | --- |
 | Frames | Change-driven: an idle screen produces none, an unchanged one is never re-sent. ~25–30 KB per frame on a phone at the default scale/quality. |
-| Touches | Taps, double taps, long presses, scrolls and swipes, with the accessibility identifier of what was touched. |
-| Screens | From `viewDidAppear`, sent as `app://ScreenName` — they become journey steps, so funnels and path analysis work the same as on the web. |
+| Touches | Taps, double taps, long presses, scrolls and swipes, named by the control around the finger: its accessibility identifier, label or title. Name one yourself with `ReplayOps.setName("Pay", for: button)` or, in SwiftUI, `.replayOpsName("Pay")`. With `maskAllText` titles are not sent. |
+| Screens | From `viewDidAppear`, sent as `app://ScreenName`. Containers (navigation, tab bar) and system controllers are not screens. A name given with `ReplayOps.setScreen("Cart")` stays with that screen when the user comes back to it. They become journey steps, so funnels and path analysis work the same as on the web. |
 | Custom events | `ReplayOps.track("checkout_started", properties: [...])`. |
 
 ## Privacy
@@ -104,7 +104,7 @@ store and privacy compliance".
 | ------ | ------- | ------- |
 | `samplingRate` | `1.0` | Fraction of launches recorded. |
 | `minFrameIntervalMs` | `400` | Floor between frames; capture is change-driven on top of it. |
-| `maxFrameIntervalMs` | `5000` | Longest a screen may go uncaptured while in use. |
+| `maxFrameIntervalMs` | `5000` | How often an unchanged screen is sent again while someone watches live; a recording carries it once. |
 | `frameScale` / `frameQuality` | `1.0` / `0.6` | Frame resolution as a fraction of the screen's logical **points**, and JPEG quality. 1.0 is one pixel per point — the fidelity the player draws at, so the image needs no resampling. Lower it to trade legibility for bytes. |
 | `maxFrameDimension` | `1200` | Longest edge in pixels. Caps large screens; applied on top of `frameScale`, never above it. |
 | `maxBatchEvents` / `flushIntervalMs` | `12` / `10000` | Upload triggers, whichever comes first. |
@@ -151,7 +151,7 @@ count toward the frustration score.
 
 | | |
 | --- | --- |
-| Network | On by default. A `URLProtocol` sees requests made through `URLSession.shared` and sessions built from `.default`; for a custom configuration call `ReplayOps.instrument(config)`. **Method, URL, status and duration only** — never bodies or headers, which is where tokens live. |
+| Network | On by default. A `URLProtocol` sees requests made through `URLSession.shared` and sessions built from `.default`; for a custom configuration call `ReplayOps.instrument(config)`. **Method, URL, status and duration only**, never bodies or headers. Query values are masked (`?email=***`). |
 | Crashes | On by default (`recordCrashes`). Uncaught `NSException`s **and fatal signals**: Swift runtime failures (force-unwrapping nil, an out-of-range index, `fatalError`) trap with SIGTRAP, memory errors arrive as SIGSEGV/SIGBUS. A C handler (`Sources/ReplayOpsCrash`) writes the report to disk with async-signal-safe calls only; the next launch symbolicates it and files it under the session that crashed, at the moment it happened. Handlers installed before ours (another crash reporter) still run. |
 | App hangs | On by default (`recordHangs`, `appHangThresholdMs = 2000`). A watchdog thread notices the main thread not answering, samples its stack once, and reports the hang with its length when it recovers. |
 | Performance | On by default (`recordPerformance`). Every 2 s: frames per second and memory footprint. As they change: slow-frame share, frozen-frame count (over 700 ms), and launch time (process start to first screen, skipped for prewarmed launches). |

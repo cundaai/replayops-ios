@@ -20,6 +20,17 @@ public extension View {
   func replayOpsMask() -> some View {
     overlay(ReplayOpsMaskMarker().allowsHitTesting(false).accessibilityHidden(true))
   }
+
+  /// The name a tap on this view gets in the replay. SwiftUI draws a button
+  /// without a view of its own, so without this a tap says only which screen
+  /// it was on.
+  ///
+  /// ```swift
+  /// Button("Pay") { pay() }.replayOpsName("Pay")
+  /// ```
+  func replayOpsName(_ name: String) -> some View {
+    overlay(ReplayOpsNameMarker(name: name).allowsHitTesting(false).accessibilityHidden(true))
+  }
 }
 
 @available(iOS 13.0, tvOS 13.0, *)
@@ -41,5 +52,22 @@ struct ReplayOpsMaskMarker: UIViewRepresentable {
 
   /// Its own class, so the marker is recognisable in a view dump.
   final class MarkerView: UIView {}
+}
+
+@available(iOS 13.0, tvOS 13.0, *)
+struct ReplayOpsNameMarker: UIViewRepresentable {
+  let name: String
+
+  func makeUIView(context: Context) -> UIView {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    view.isAccessibilityElement = false
+    return view
+  }
+
+  func updateUIView(_ view: UIView, context: Context) { ReplayOps.setName(name, for: view) }
+
+  static func dismantleUIView(_ view: UIView, coordinator: ()) { ReplayOps.setName(nil, for: view) }
 }
 #endif

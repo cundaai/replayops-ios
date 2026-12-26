@@ -13,7 +13,10 @@ final class TouchTracker {
   /// Set by the recorder; nil while recording is stopped.
   var onTouch: ((InteractionKind, CGPoint, CGPoint?, String?) -> Void)?
 
-  private var began: (point: CGPoint, time: TimeInterval)?
+  /// With `maskAllText` a button's title is not sent as the tap's name either.
+  var maskAllText = false
+
+  private var began: (point: CGPoint, time: TimeInterval, target: String?)?
   private static var installed = false
 
   /// `ReplayOps.pauseTouchTracking()`: while set, no touch is recorded at all
@@ -34,6 +37,7 @@ final class TouchTracker {
     if let original, let replacement { method_exchangeImplementations(original, replacement) }
   }
 
+  @MainActor
   func handle(_ event: UIEvent, in window: UIWindow) {
     guard event.type == .touches, let touch = event.allTouches?.first else { return }
     // A touch that began or ends while paused is dropped whole: half of a
@@ -42,7 +46,9 @@ final class TouchTracker {
     let point = touch.location(in: window)
     switch touch.phase {
     case .began:
-      began = (point, touch.timestamp)
+      // Named at the start: a tap that opens a screen or rebuilds a SwiftUI view
+      // has lost its view by the time it ends.
+      began = (point, touch.timestamp, Self.describe(touch.view ?? window.hitTest(point, with: nil), at: point, in: window, maskAllText: maskAllText))
     case .ended, .cancelled:
       defer { began = nil }
       guard let start = began else { return }
@@ -52,7 +58,7 @@ final class TouchTracker {
         duration: touch.timestamp - start.time,
         tapCount: touch.tapCount
       )
-      let target = Self.describe(touch.view)
+      let target = start.target
       // Only a drag has somewhere to draw a line to.
       let movedTo = (kind == .scroll || kind == .swipe) ? point : nil
       onTouch?(kind, kind == .tap || kind == .doubleTap || kind == .longPress ? point : start.point, movedTo, target)
@@ -61,14 +67,75 @@ final class TouchTracker {
     }
   }
 
-  /// What was touched — the accessibility identifier if the app set one, else
-  /// the class name. This is the native stand-in for a DOM selector: it is what
-  /// tells a dead tap (nothing happened) from a live one.
-  private static func describe(_ view: UIView?) -> String? {
+  /// What was touched, the native stand-in for a DOM selector: the name the app
+  /// gave it, an accessibility identifier, the title of the button around the
+  /// point, else the class name. The view under a finger is often a button's
+  /// inner image or a SwiftUI host, so the walk goes up to the control.
+  @MainActor
+  static func describe(_ view: UIView?, at point: CGPoint, in window: UIWindow, maskAllText: Bool) -> String? {
+    if let name = ReplayOps.names.name(at: point, in: window) { return name }
     guard let view else { return nil }
-    if let id = view.accessibilityIdentifier, !id.isEmpty { return id }
-    if let label = view.accessibilityLabel, !label.isEmpty { return label }
+    var next: UIView? = view
+    for _ in 0..<8 {
+      guard let v = next, v !== window else { break }
+      if let id = v.accessibilityIdentifier, !id.isEmpty { return id }
+      if isControl(v) {
+        if !maskAllText, let title = title(of: v) { return title }
+        return String(describing: type(of: v))
+      }
+      next = v.superview
+    }
+    if !maskAllText, !isTyped(view), let label = view.accessibilityLabel, !label.isEmpty { return label }
     return String(describing: type(of: view))
+  }
+
+  /// UIKit's tab and bar buttons are private views, not always UIControls.
+  private static func isControl(_ v: UIView) -> Bool {
+    if v is UIControl || v.accessibilityTraits.contains(.button) { return true }
+    let cls = String(describing: type(of: v))
+    return cls.hasSuffix("TabButton") || cls.hasSuffix("BarButton")
+  }
+
+  private static func isTyped(_ v: UIView) -> Bool { v is UITextField || v is UITextView }
+
+  @MainActor
+  private static func title(of control: UIView) -> String? {
+    // What somebody typed is never a name, and neither is a view marked private.
+    if isTyped(control) || ReplayOps.privacy.isMarked(control) { return nil }
+    if let label = control.accessibilityLabel, !label.isEmpty { return String(label.prefix(80)) }
+    if let button = control as? UIButton, let title = button.currentTitle, !title.isEmpty,
+       button.titleLabel.map({ !ReplayOps.privacy.isMarked($0) }) ?? true { return String(title.prefix(80)) }
+    var queue = control.subviews
+    while !queue.isEmpty {
+      let v = queue.removeFirst()
+      if ReplayOps.privacy.isMarked(v) || v.isHidden { continue }
+      if let text = (v as? UILabel)?.text, !text.isEmpty { return String(text.prefix(80)) }
+      queue.append(contentsOf: v.subviews)
+    }
+    return nil
+  }
+}
+
+/// Names the app gave its views: `ReplayOps.setName(_:for:)`, `.replayOpsName(_:)`.
+final class NameRegistry {
+  private let names = NSMapTable<UIView, NSString>.weakToStrongObjects()
+
+  @MainActor
+  func set(_ name: String?, for view: UIView) {
+    if let name, !name.isEmpty { names.setObject(name as NSString, forKey: view) } else { names.removeObject(forKey: view) }
+  }
+
+  /// The smallest named view under the point: a named button inside a named card.
+  @MainActor
+  func name(at point: CGPoint, in window: UIWindow) -> String? {
+    var best: (area: CGFloat, name: String)?
+    for case let view as UIView in names.keyEnumerator().allObjects where view.window === window && !view.isHidden {
+      let rect = view.convert(view.bounds, to: window)
+      let area = rect.width * rect.height
+      guard rect.contains(point), area < best?.area ?? .infinity, let name = names.object(forKey: view) else { continue }
+      best = (area, name as String)
+    }
+    return best?.name
   }
 }
 
@@ -112,24 +179,55 @@ final class ScreenTracker {
     onBack?()
   }
 
+  /// The screen in front, and the names the app gave to screens: a name given
+  /// with `setScreen` stays with its screen, so closing a sheet or coming back
+  /// to it does not replace that name with a class name.
+  private weak var front: UIViewController?
+  private let given = NSMapTable<UIViewController, NSString>.weakToStrongObjects()
+
   func report(_ controller: UIViewController) {
-    let name = Self.name(of: controller)
-    guard name != current else { return }
+    guard let name = given.object(forKey: controller) as String? ?? Self.name(of: controller) else { return }
+    front = controller
     current = name
     onScreen?(name)
   }
 
-  /// Skips UIKit's own containers so the journey reads as the app's screens,
-  /// not the navigation plumbing around them.
-  private static func name(of controller: UIViewController) -> String {
+  /// The app named the screen in front itself.
+  func named(_ name: String) {
+    current = name
+    if let front { given.setObject(name as NSString, forKey: front) }
+  }
+
+  /// Controllers that only hold other screens, or that every screen of a
+  /// framework shares. Their names say nothing to a reader.
+  private static let plumbing: Set<String> = [
+    "UIViewController", "UINavigationController", "UITabBarController", "UISplitViewController",
+    "UIPageViewController", "UISearchController", "FlutterViewController", "RCTRootViewController",
+    "RCTAlertController",
+  ]
+
+  /// SwiftUI's own wrappers around the view a developer wrote.
+  private static let wrappers: Set<String> = ["ModifiedContent", "AnyView", "Optional", "TupleView", "Group", "EmptyView"]
+
+  /// react-native-screens gives every route the same `RNSScreen`, and React
+  /// Native every `Modal` the same host: they replaced the route's own name.
+  private static func isReactPlumbing(_ raw: String) -> Bool {
+    if raw.hasPrefix("RNS"), raw.dropFirst(3).first?.isUppercase == true { return true }
+    return raw.hasPrefix("RCT") && raw.hasSuffix("ModalHostViewController")
+  }
+
+  /// The name a developer would recognise, or nil for the plumbing around the
+  /// app's screens (containers, the keyboard, private system controllers).
+  static func name(of controller: UIViewController) -> String? {
     let raw = String(describing: type(of: controller))
-    if raw.hasPrefix("UI") || raw.hasPrefix("_") {
-      // A hosting controller is SwiftUI's wrapper; its generic parameter is the
-      // actual view, which is the name a developer would recognise.
-      if let inner = raw.split(separator: "<").dropFirst().first {
-        return String(inner).replacingOccurrences(of: ">", with: "")
-      }
+    if let generic = raw.firstIndex(of: "<") {
+      // A hosting controller is SwiftUI's wrapper; the view is in its generic
+      // parameter, often under wrappers of its own.
+      let parts = raw[generic...].split { "<>, ".contains($0) }.map(String.init)
+      return parts.first { !wrappers.contains($0) && !$0.hasPrefix("_") }
     }
+    if plumbing.contains(raw) || raw.hasPrefix("_") || isReactPlumbing(raw) { return nil }
+    if raw.hasPrefix("UI"), ["Input", "Keyboard", "Editing", "Prediction", "TrackingElement"].contains(where: raw.contains) { return nil }
     return raw
   }
 }

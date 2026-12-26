@@ -94,15 +94,20 @@ final class NetworkCapturingProtocol: URLProtocol, URLSessionDataDelegate {
     }
   }
 
-  /// The URL as it is recorded: without a `key` query parameter. ReplayOps
-  /// addresses carry the project key there, and an app may pass its own API
-  /// key the same way; neither belongs in a replay.
+  /// The URL as it is recorded: query names stay, their values are masked.
+  /// Values carry e-mail addresses, tokens and keys, and nothing says which.
+  /// A `user:password@` in front of the host is dropped.
   static func redacted(_ url: String) -> String {
-    guard var components = URLComponents(string: url), let items = components.queryItems,
-          items.contains(where: { $0.name.lowercased() == "key" })
-    else { return url }
-    let kept = items.filter { $0.name.lowercased() != "key" }
-    components.queryItems = kept.isEmpty ? nil : kept
+    guard var components = URLComponents(string: url) else {
+      // Not a URL Foundation can read; the part before "?" is safe to show.
+      return url.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? url
+    }
+    components.user = nil
+    components.password = nil
+    components.fragment = nil
+    components.queryItems = components.queryItems?.map {
+      URLQueryItem(name: $0.name, value: ($0.value ?? "").isEmpty ? $0.value : "***")
+    }
     return components.string ?? url
   }
 

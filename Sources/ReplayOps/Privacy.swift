@@ -4,9 +4,8 @@ import UIKit
 /// Which parts of the screen must never be captured.
 ///
 /// The web SDK masks with `data-mask` attributes; the native equivalent is
-/// marking a view. Text is masked by default (`maskAllText`), so the failure
-/// mode of forgetting to mark something is a redacted recording rather than a
-/// leaked one.
+/// marking a view. What the user types is masked by default; `maskAllText`
+/// covers every label too.
 ///
 /// SwiftUI (0.5.0): `TextField` and `SecureField` are still `UITextField`s on
 /// iOS 26 and are caught as inputs; `Text` is drawn as a view-less layer
@@ -31,48 +30,130 @@ public final class PrivacyRegistry {
   }
 
   func isMarked(_ view: UIView) -> Bool {
+    if Self.isReactMask(view) { return true }
     lock.lock(); defer { lock.unlock() }
     return marked.contains(view)
+  }
+
+  /// `ReplayOpsMask` in React Native is known by its nativeID from the moment
+  /// it is on screen; its `mask` call comes over the bridge, after it may have
+  /// been drawn.
+  private static func isReactMask(_ view: UIView) -> Bool {
+    guard isReactApp else { return false }
+    return reactNativeId(view)?.hasPrefix(reactMaskPrefix) == true
+  }
+
+  /// What `ReplayOpsMask` in React Native starts its nativeID with.
+  static let reactMaskPrefix = "replayops-mask-"
+  private static let isReactApp =
+    NSClassFromString("RCTViewComponentView") != nil || NSClassFromString("RCTRootView") != nil
+
+  /// The `nativeID` of a React Native view. The new architecture keeps it in a
+  /// property of its own (`nativeId`) and leaves the old one, which every view
+  /// answers to, empty.
+  public static func reactNativeId(_ view: UIView) -> String? {
+    for key in ["nativeId", "nativeID"] where view.responds(to: NSSelectorFromString(key)) {
+      if let id = view.value(forKey: key) as? String, !id.isEmpty { return id }
+    }
+    return nil
+  }
+
+  /// What to paint over, and whether any of it is still moving.
+  struct Regions {
+    var rects: [CGRect] = []
+    /// The layer behind each rect, in the same order.
+    var layers: [CALayer] = []
+    /// Something private is mid-animation: where it is drawn and where a mask
+    /// is measured can differ by a few points.
+    var moving = false
   }
 
   /// Rects (in window coordinates) that must be painted over before encoding.
   @MainActor
   func maskedRects(in window: UIWindow, maskInputs: Bool, maskAllText: Bool, maskWebViews: Bool = true) -> [CGRect] {
-    var rects: [CGRect] = []
+    regions(in: window, maskInputs: maskInputs, maskAllText: maskAllText, maskWebViews: maskWebViews).rects
+  }
+
+  @MainActor
+  func regions(in window: UIWindow, maskInputs: Bool, maskAllText: Bool, maskWebViews: Bool = true) -> Regions {
+    var out = Regions()
     walk(window) { view in
-      guard !view.isHidden, view.alpha > 0.01 else { return false } // skip subtree
+      guard Self.isDrawn(view.layer) else { return false } // skip subtree
+      // The old screen drawn by the render server, as pixels: a CATransition
+      // (on the window itself when an app swaps its root controller), or a UIKit
+      // snapshot. Its text fields are in no view tree any more.
+      if Self.showsOldPixels(view) {
+        out.moving = true
+        add(view.layer, in: window, to: &out)
+        return false
+      }
       if isMarked(view) || Self.isAlwaysSensitive(view)
         || Self.isOpaqueRenderer(view)
         || (maskWebViews && Self.isWebView(view))
         || (maskInputs && Self.isTextInput(view))
         || (maskAllText && Self.carriesText(view)) {
-        let rect = view.convert(view.bounds, to: window)
-        if rect.width > 1, rect.height > 1 { rects.append(rect) }
+        add(view.layer, in: window, to: &out)
         return false // no need to descend into something already covered
       }
       // SwiftUI on iOS 26 draws text as layers with no view behind them, so
       // the view walk above never meets it. Its subviews' layers are walked
       // as views; the rest of this view's layer tree is searched here.
-      if maskAllText { collectTextLayers(in: view.layer, window: window, into: &rects) }
+      if maskAllText { collectTextLayers(in: view.layer, window: window, into: &out) }
       return true
     }
-    return rects
+    return out
+  }
+
+  /// Adds a layer where it is drawn now. During a push, pop or modal the model
+  /// layer already sits at its final place while the pixels are still on their
+  /// way (0.6.0 masked the final place and left the typed text readable), so
+  /// both places are covered.
+  @MainActor
+  private func add(_ layer: CALayer, in window: UIWindow, to out: inout Regions) {
+    let model = layer.convert(layer.bounds, to: window.layer)
+    var rect = model
+    if let shown = layer.presentation() {
+      let now = shown.convert(shown.bounds, to: window.layer.presentation() ?? window.layer)
+      if !Self.isClose(now, model) { out.moving = true }
+      rect = model.union(now)
+    }
+    if rect.width > 1, rect.height > 1 {
+      out.rects.append(rect)
+      out.layers.append(layer)
+    }
+  }
+
+  static func isClose(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5 && abs(a.width - b.width) < 0.5 && abs(a.height - b.height) < 0.5
+  }
+
+  /// Visible now or in the model: a view fading out has a model opacity of 0
+  /// from the first moment and stays readable until the end.
+  static func isDrawn(_ layer: CALayer) -> Bool {
+    if !layer.isHidden, layer.opacity > 0.01 { return true }
+    guard let shown = layer.presentation() else { return false }
+    return !shown.isHidden && shown.opacity > 0.01
+  }
+
+  static func showsOldPixels(_ view: UIView) -> Bool {
+    if NSStringFromClass(type(of: view)).hasSuffix("UIReplicantView") { return true }
+    guard let keys = view.layer.animationKeys() else { return false }
+    return keys.contains { view.layer.animation(forKey: $0) is CATransition }
   }
 
   /// View-less layers under `layer` that hold text. Layers that back a view
   /// are left to the view walk, which knows about marks and inputs.
   @MainActor
-  private func collectTextLayers(in layer: CALayer, window: UIWindow, into rects: inout [CGRect], depth: Int = 0) {
+  private func collectTextLayers(in layer: CALayer, window: UIWindow, into out: inout Regions, depth: Int = 0) {
     guard depth < 64 else { return }
     for sub in layer.sublayers ?? [] {
       if sub.delegate is UIView { continue }
-      if sub.isHidden || sub.opacity < 0.01 { continue }
+      if !Self.isDrawn(sub) { continue }
       if Self.isSwiftUITextRenderer(NSStringFromClass(type(of: sub))) {
-        let rect = sub.convert(sub.bounds, to: window.layer)
-        if rect.width > 1, rect.height > 1 { rects.append(rect) }
+        add(sub, in: window, to: &out)
         continue
       }
-      collectTextLayers(in: sub, window: window, into: &rects, depth: depth + 1)
+      collectTextLayers(in: sub, window: window, into: &out, depth: depth + 1)
     }
   }
 
@@ -128,8 +209,15 @@ public final class PrivacyRegistry {
   private static func carriesText(_ view: UIView) -> Bool {
     if let label = view as? UILabel { return !(label.text ?? "").isEmpty }
     if isTextInput(view) { return true }
+    let name = NSStringFromClass(type(of: view))
     // SwiftUI `Text` before iOS 26 (a view; iOS 26 uses a layer, see above).
-    return isSwiftUITextRenderer(NSStringFromClass(type(of: view)))
+    return isSwiftUITextRenderer(name) || isReactText(name)
+  }
+
+  /// React Native draws `Text` itself, in views that are no labels: the new
+  /// architecture's paragraph, and the old one's text view.
+  static func isReactText(_ className: String) -> Bool {
+    className.hasPrefix("RCTParagraph") || className == "RCTTextView"
   }
 
   /// Depth-first walk; the visitor returns false to skip a subtree.

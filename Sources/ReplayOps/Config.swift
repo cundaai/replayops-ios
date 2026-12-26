@@ -19,8 +19,8 @@ public struct ReplayOpsConfig {
   /// Minimum gap between captured frames. Capture is change-driven on top of
   /// this: an idle screen produces no frames at all.
   public var minFrameIntervalMs: Int = 400
-  /// Longest a screen may go uncaptured while the app is in use, so a slow
-  /// change (a spinner finishing) still lands on the timeline.
+  /// How often a screen that doesn't change is sent again while an operator is
+  /// watching live. A recording carries an unchanged screen once.
   public var maxFrameIntervalMs: Int = 5_000
   /// Frame resolution as a fraction of the screen's **logical points**.
   ///

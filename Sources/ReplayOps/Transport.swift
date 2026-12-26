@@ -119,6 +119,7 @@ final class Transport {
   /// collector's queue limit.
   static let maxBatchBytes = 200_000
   /// Used only when there is no writable storage at all.
+  private let troubles = UploadTroubles()
   private var memoryRetry: [Data] = []
   /// Outbox files with an upload in flight, so a flush never sends one twice.
   private var inFlight: Set<String> = []
@@ -241,6 +242,9 @@ final class Transport {
         + (file != nil ? " (stored)" : "")
         + (error.map { " error=\($0.localizedDescription)" } ?? "")
         + (status >= 400 ? " body=\(String(data: respData ?? Data(), encoding: .utf8)?.prefix(300) ?? "")" : ""))
+      if let trouble = UploadTrouble.of(endpoint: self.config.endpoint, status: status, error: error, answer: respData) {
+        self.troubles.report(trouble)
+      }
       // 4xx means the collector rejected the batch itself (bad key, over quota,
       // malformed) — retrying can only repeat it. Anything else is transient.
       let retriable = Self.isRetriable(status: status, failed: error != nil)
@@ -261,6 +265,46 @@ final class Transport {
 
   static func isRetriable(status: Int, failed: Bool) -> Bool {
     failed || status == 0 || status >= 500 || status == 429
+  }
+}
+
+/// Why an upload failed, in words an integrator can act on.
+struct UploadTrouble: Equatable {
+  enum Kind { case plainHTTP, rejected, network }
+  let kind: Kind
+  let message: String
+
+  static func of(endpoint: String, status: Int, error: Error?, answer: Data?) -> UploadTrouble? {
+    if let error {
+      if (error as? URLError)?.code == .cancelled { return nil }
+      if (error as? URLError)?.code == .appTransportSecurityRequiresSecureConnection {
+        return UploadTrouble(
+          kind: .plainHTTP,
+          message: "iOS blocks plain HTTP, so nothing reaches \(endpoint). Use an https:// endpoint, or add an "
+            + "exception for this host under NSAppTransportSecurity in Info.plist.")
+      }
+      return UploadTrouble(
+        kind: .network,
+        message: "could not reach \(endpoint) (\(error.localizedDescription)); the recording is kept and sent later.")
+    }
+    guard status >= 400 else { return nil }
+    let said = answer.flatMap { String(data: $0, encoding: .utf8) }.map { ": \($0.prefix(300))" } ?? ""
+    return UploadTrouble(kind: .rejected, message: "\(endpoint) answered \(status)\(said)")
+  }
+}
+
+/// Says each kind of trouble once per launch, whatever `debugLogging` is set to.
+final class UploadTroubles: @unchecked Sendable {
+  private let lock = NSLock()
+  private var said: Set<UploadTrouble.Kind> = []
+  private let say: (String) -> Void
+  init(say: @escaping (String) -> Void = { NSLog("[ReplayOps] %@", $0) }) { self.say = say }
+
+  func report(_ trouble: UploadTrouble) {
+    lock.lock()
+    let first = said.insert(trouble.kind).inserted
+    lock.unlock()
+    if first { say("upload failed: \(trouble.message)") }
   }
 }
 

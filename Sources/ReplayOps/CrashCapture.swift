@@ -26,6 +26,17 @@ enum CrashCapture {
   /// Pushes the frames recorded so far while the app is still able to.
   static var onException: (() -> Void)?
 
+  /// A runtime above ours (.NET) already said what went wrong. The NSException
+  /// it may raise on the way down only repeats that with our own frames.
+  private static var noted = false
+
+  /// The words and stack the crash report about to be written should carry.
+  static func note(message: String, stack: String) {
+    noted = true
+    ro_crash_set_reason("\(message)\n\(stack)")
+    onException?()
+  }
+
   static var reportURL: URL? { Storage.directory?.appendingPathComponent("crash.pending") }
 
   static func install() {
@@ -36,7 +47,7 @@ enum CrashCapture {
     NSSetUncaughtExceptionHandler { exception in
       let head = "\(exception.name.rawValue): \(exception.reason ?? "")"
       let stack = exception.callStackSymbols.prefix(60).joined(separator: "\n")
-      ro_crash_set_reason("\(head)\n\(stack)")
+      if !CrashCapture.noted { ro_crash_set_reason("\(head)\n\(stack)") }
       CrashCapture.onException?()
       CrashCapture.previousHandler?(exception)
     }

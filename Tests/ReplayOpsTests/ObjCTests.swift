@@ -10,7 +10,7 @@ final class ObjCTests: XCTestCase {
     let meta: AnyClass = try XCTUnwrap(object_getClass(sdk))
     for name in ["startWithConfig:", "stop", "optIn", "optOut", "isOptedOut", "identify:traits:",
                  "track:properties:", "log:level:", "setScreen:", "mask:", "unmask:", "instrument:",
-                 "captureError:message:", "captureErrorWithMessage:stack:", "sessionId", "sdkVersion",
+                 "captureError:message:", "captureErrorWithMessage:stack:", "noteFatalErrorWithMessage:stack:", "sessionId", "sdkVersion",
                  "pauseTouchTracking", "resumeTouchTracking", "isTouchTrackingPaused"] {
       XCTAssertTrue(class_respondsToSelector(meta, NSSelectorFromString(name)), name)
     }

@@ -85,6 +85,12 @@ public final class ReplayOpsObjC: NSObject {
     ReplayOps.captureError(message: message, stack: stack)
   }
 
+  /// An unhandled exception about to end the app; see `ReplayOps.noteFatalError`.
+  @objc(noteFatalErrorWithMessage:stack:)
+  public static func noteFatalError(message: String, stack: String) {
+    ReplayOps.noteFatalError(message: message, stack: stack)
+  }
+
   @objc public static var sessionId: String? { ReplayOps.sessionId }
 }
 

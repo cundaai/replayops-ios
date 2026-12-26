@@ -56,6 +56,25 @@ final class MaskingTests: XCTestCase {
 
   /// A view's own layer is the view walk's business: a marked view inside a
   /// layer-walked parent is reported once, by the view walk.
+  func testReactNativeTextIsText() {
+    XCTAssertTrue(PrivacyRegistry.isReactText("RCTParagraphComponentView"))
+    XCTAssertTrue(PrivacyRegistry.isReactText("RCTTextView"))
+    XCTAssertFalse(PrivacyRegistry.isReactText("RCTViewComponentView"))
+  }
+
+  /// The new architecture's views carry `nativeId`; the category's `nativeID`
+  /// is there as well, and empty.
+  func testAReactNativeIdIsFoundUnderEitherName() {
+    final class Fabric: UIView {
+      @objc var nativeId: String? = "replayops-mask-r1"
+      @objc var nativeID: String?
+    }
+    final class Paper: UIView { @objc var nativeID: String? = "replayops-mask-r2" }
+    XCTAssertEqual(PrivacyRegistry.reactNativeId(Fabric()), "replayops-mask-r1")
+    XCTAssertEqual(PrivacyRegistry.reactNativeId(Paper()), "replayops-mask-r2")
+    XCTAssertNil(PrivacyRegistry.reactNativeId(UIView()))
+  }
+
   func testViewBackedLayersAreLeftToTheViewWalk() {
     let window = Self.visibleWindow()
     let marked = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
@@ -63,6 +82,89 @@ final class MaskingTests: XCTestCase {
     let registry = PrivacyRegistry()
     registry.mask(marked)
     XCTAssertEqual(registry.maskedRects(in: window, maskInputs: true, maskAllText: true), [marked.frame])
+  }
+
+  // ── masks while the screen moves (0.6.1) ──
+
+  /// A field sliding away is drawn where the animation has it, not where the
+  /// model already is. Both places must be covered, and the frame held back.
+  func testMovingFieldIsMaskedWhereItIsDrawn() throws {
+    let window = Self.visibleWindow()
+    let field = UITextField(frame: CGRect(x: 10, y: 100, width: 200, height: 40))
+    window.addSubview(field)
+    CATransaction.flush()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    XCTAssertFalse(PrivacyRegistry().regions(in: window, maskInputs: true, maskAllText: false).moving)
+
+    UIView.animate(withDuration: 2, delay: 0, options: .curveLinear) { field.frame.origin.x = 1000 }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+    let regions = PrivacyRegistry().regions(in: window, maskInputs: true, maskAllText: false)
+    XCTAssertTrue(regions.moving)
+    let shown = try XCTUnwrap(field.layer.presentation()).frame
+    XCTAssertLessThan(shown.minX, 900)
+    XCTAssertTrue(regions.rects.contains { $0.contains(shown.insetBy(dx: 1, dy: 1)) }, "\(regions.rects) \(shown)")
+  }
+
+  func testFadingFieldStaysMaskedUntilItIsGone() {
+    let window = Self.visibleWindow()
+    let field = UITextField(frame: CGRect(x: 10, y: 100, width: 200, height: 40))
+    window.addSubview(field)
+    CATransaction.flush()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    UIView.animate(withDuration: 2) { field.alpha = 0 }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    XCTAssertFalse(PrivacyRegistry().maskedRects(in: window, maskInputs: true, maskAllText: false).isEmpty)
+  }
+
+  /// A cross-dissolve shows the old screen as pixels: covered whole.
+  func testOldScreenInACrossDissolveIsCovered() {
+    let window = Self.visibleWindow()
+    let host = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+    window.addSubview(host)
+    let transition = CATransition()
+    transition.duration = 5
+    host.layer.add(transition, forKey: kCATransition)
+    let regions = PrivacyRegistry().regions(in: window, maskInputs: true, maskAllText: false)
+    XCTAssertTrue(regions.moving)
+    XCTAssertTrue(regions.rects.contains { $0.contains(host.frame) })
+  }
+
+  func testMasksCoverTheDistanceMovedWhileDrawing() {
+    let a = CGRect(x: 100, y: 50, width: 80, height: 20)
+    XCTAssertEqual(FrameCapturer.swept([a], [a]), [a])
+    XCTAssertEqual(FrameCapturer.swept([a], [a.offsetBy(dx: 10, dy: 0)]), [CGRect(x: 90, y: 50, width: 110, height: 20)])
+    XCTAssertEqual(FrameCapturer.swept([a], []).count, 1)
+  }
+
+  /// An alert in a window of its own lies over the app's: the field under it is
+  /// part of the picture, and is covered in it.
+  @MainActor
+  func testAWindowUnderTheKeyWindowIsCapturedAndMasked() throws {
+    let app = Self.visibleWindow()
+    let field = UITextField(frame: CGRect(x: 10, y: 100, width: 200, height: 40))
+    app.addSubview(field)
+    guard let scene = app.windowScene else { throw XCTSkip("no scene in this test host") }
+    let alert = UIWindow(windowScene: scene)
+    alert.windowLevel = .alert
+    alert.isHidden = false
+    defer { alert.isHidden = true }
+    let windows = FrameCapturer.windows(upTo: alert)
+    XCTAssertTrue(windows.last === alert)
+    XCTAssertTrue(windows.dropLast().contains { $0 === app })
+    let capturer = FrameCapturer(config: ReplayOpsConfig(projectId: "p", apiKey: "k", endpoint: "http://localhost"), privacy: PrivacyRegistry())
+    let rects = capturer.regions(in: windows).rects
+    XCTAssertTrue(rects.contains(field.frame), "\(rects)")
+  }
+
+  /// The pixels can be a refresh older than the view tree: a view that jumped
+  /// is still drawn where it was, one that left as well.
+  func testAViewThatMovedOrLeftIsCoveredWhereItWas() {
+    let moved = CALayer(), left = CALayer(), still = CALayer()
+    let a = CGRect(x: 10, y: 100, width: 80, height: 20), b = CGRect(x: 10, y: 200, width: 80, height: 20)
+    let was = PrivacyRegistry.Regions(rects: [a, b, a], layers: [moved, left, still])
+    let now = PrivacyRegistry.Regions(rects: [a.offsetBy(dx: 0, dy: 40), a], layers: [moved, still])
+    XCTAssertEqual(FrameCapturer.earlier(was, now), [CGRect(x: 10, y: 100, width: 80, height: 60), b])
+    XCTAssertEqual(FrameCapturer.earlier(nil, now), [])
   }
 
   func testSwiftUIMaskModifierMarksTheOverlay() throws {
@@ -86,6 +188,65 @@ final class MaskingTests: XCTestCase {
     // Layout on some simulators lands a hair off (49.99999…), so compare with a tolerance.
     XCTAssertEqual(rect.size.width, 200, accuracy: 0.5)
     XCTAssertEqual(rect.size.height, 50, accuracy: 0.5)
+    window.isHidden = true
+  }
+
+  // ── what a tap is called ──
+
+  func testATapIsNamedByTheControlAroundIt() throws {
+    let window = Self.visibleWindow()
+    let button = UIButton(type: .system)
+    button.frame = CGRect(x: 0, y: 0, width: 200, height: 50)
+    button.setTitle("Pay now", for: .normal)
+    let icon = UIImageView(frame: CGRect(x: 10, y: 10, width: 20, height: 20))
+    button.addSubview(icon)
+    window.addSubview(button)
+    let at = CGPoint(x: 15, y: 15)
+    XCTAssertEqual(TouchTracker.describe(icon, at: at, in: window, maskAllText: false), "Pay now")
+    XCTAssertEqual(TouchTracker.describe(icon, at: at, in: window, maskAllText: true), "UIButton")
+    ReplayOps.setName("Checkout", for: button)
+    XCTAssertEqual(TouchTracker.describe(icon, at: at, in: window, maskAllText: true), "Checkout")
+    ReplayOps.setName(nil, for: button)
+    button.accessibilityIdentifier = "pay"
+    XCTAssertEqual(TouchTracker.describe(icon, at: at, in: window, maskAllText: false), "pay")
+  }
+
+  func testTypedTextIsNeverATapName() {
+    let window = Self.visibleWindow()
+    let field = UITextField(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+    field.text = "4242 4242 4242 4242"
+    window.addSubview(field)
+    XCTAssertEqual(TouchTracker.describe(field, at: CGPoint(x: 5, y: 5), in: window, maskAllText: false), "UITextField")
+  }
+
+  func testATabIsNamedByItsTitle() throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+    let tabs = UITabBarController()
+    tabs.viewControllers = ["Home", "Cart"].map { t in
+      let c = UIViewController(); c.tabBarItem = UITabBarItem(title: t, image: nil, tag: 0); return c
+    }
+    window.rootViewController = tabs
+    window.makeKeyAndVisible()
+    window.layoutIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    var seen = Set<String>()
+    let bar = tabs.tabBar.convert(tabs.tabBar.bounds, to: window)
+    for x in stride(from: bar.minX + 5, to: bar.maxX, by: 10) {
+      let at = CGPoint(x: x, y: bar.minY + 25)
+      if let name = TouchTracker.describe(window.hitTest(at, with: nil), at: at, in: window, maskAllText: false) { seen.insert(name) }
+    }
+    XCTAssertTrue(seen.contains("Home") && seen.contains("Cart"), "\(seen)")
+    window.isHidden = true
+  }
+
+  func testSwiftUINameModifier() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+    let controller = UIHostingController(rootView: Button("x") {}.frame(width: 320, height: 640).replayOpsName("Pay"))
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    let at = CGPoint(x: 160, y: 320)
+    XCTAssertEqual(TouchTracker.describe(window.hitTest(at, with: nil), at: at, in: window, maskAllText: true), "Pay")
     window.isHidden = true
   }
 
