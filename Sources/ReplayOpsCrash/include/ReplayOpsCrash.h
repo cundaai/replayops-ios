@@ -26,6 +26,11 @@ void ro_crash_set_context(const char *context);
 /// NSException's name, reason and stack. Copied; written into the report.
 void ro_crash_set_reason(const char *reason);
 
+/// For apps on a managed runtime that uses SIGSEGV itself (.NET's Mono): its
+/// handler, the one installed before ours, is asked first, and a signal it
+/// turns into an exception of its own is no crash. Off by default.
+void ro_crash_set_runtime_first(int on);
+
 /// Registers every loaded image (and later dlopen'ed ones) so a crash can name
 /// the binary each frame belongs to. Called by `ro_crash_install`; exposed for
 /// the hang detector, which needs the table without the signal handlers.

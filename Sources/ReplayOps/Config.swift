@@ -69,6 +69,10 @@ public struct ReplayOpsConfig {
   /// exceptions and fatal signals (Swift runtime failures, memory errors). The
   /// report is written to disk and sent on the next launch.
   public var recordCrashes: Bool = true
+  /// The app runs on a managed runtime that uses SIGSEGV itself (.NET's Mono).
+  /// Its handler is asked first, and what it turns into an exception is no
+  /// crash. Set by the .NET package; an app has no use for it.
+  public var managedRuntime: Bool = false
 
   /// Report the main thread being unresponsive for longer than
   /// `appHangThresholdMs`, with where it was stuck.

@@ -219,6 +219,89 @@ final class MaskingTests: XCTestCase {
     XCTAssertEqual(TouchTracker.describe(field, at: CGPoint(x: 5, y: 5), in: window, maskAllText: false), "UITextField")
   }
 
+  /// 0.6.1 sent the text under a mask as the tap's name.
+  func testNothingUnderAMaskIsATapName() {
+    let window = Self.visibleWindow()
+    let card = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+    let button = UIButton(type: .system)
+    button.frame = CGRect(x: 0, y: 0, width: 200, height: 50)
+    button.setTitle("TR99 0001", for: .normal)
+    let label = UILabel(frame: CGRect(x: 0, y: 60, width: 200, height: 30))
+    label.text = "TR99 0002"
+    label.accessibilityLabel = "TR99 0002"
+    card.addSubview(button)
+    card.addSubview(label)
+    window.addSubview(card)
+    ReplayOps.mask(card)
+    defer { ReplayOps.unmask(card) }
+    XCTAssertEqual(TouchTracker.describe(button, at: CGPoint(x: 5, y: 5), in: window, maskAllText: false), "UIButton")
+    XCTAssertEqual(TouchTracker.describe(label, at: CGPoint(x: 5, y: 65), in: window, maskAllText: false), "UILabel")
+    button.accessibilityIdentifier = "copy-iban"
+    XCTAssertEqual(TouchTracker.describe(button, at: CGPoint(x: 5, y: 5), in: window, maskAllText: false), "copy-iban")
+  }
+
+  /// React Native joins the texts inside a control into its label.
+  func testALabelMadeOfPrivateTextIsNoTapName() {
+    let window = Self.visibleWindow()
+    let row = UIControl(frame: CGRect(x: 0, y: 0, width: 300, height: 60))
+    row.accessibilityLabel = "Balance 12,400"
+    let shown = UILabel(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
+    shown.text = "Balance"
+    let hidden = UILabel(frame: CGRect(x: 100, y: 0, width: 100, height: 30))
+    hidden.text = "12,400"
+    row.addSubview(shown)
+    row.addSubview(hidden)
+    window.addSubview(row)
+    XCTAssertEqual(TouchTracker.describe(row, at: CGPoint(x: 5, y: 40), in: window, maskAllText: false), "Balance 12,400")
+    ReplayOps.mask(hidden)
+    defer { ReplayOps.unmask(hidden) }
+    XCTAssertEqual(TouchTracker.describe(row, at: CGPoint(x: 5, y: 40), in: window, maskAllText: false), "Balance")
+  }
+
+  func testAMaskOverTheContentHidesItsNameToo() {
+    let window = Self.visibleWindow()
+    let button = UIButton(type: .system)
+    button.frame = CGRect(x: 0, y: 0, width: 200, height: 50)
+    button.setTitle("TR99 0003", for: .normal)
+    let marker = UIView(frame: button.frame)
+    window.addSubview(marker)
+    window.addSubview(button)
+    ReplayOps.mask(marker)
+    defer { ReplayOps.unmask(marker) }
+    XCTAssertEqual(TouchTracker.describe(button, at: CGPoint(x: 5, y: 5), in: window, maskAllText: false), "UIButton")
+  }
+
+  // ── the keyboard ──
+
+  /// Where a key was pressed spells what was typed.
+  func testKeysAreNotTouches() throws {
+    let tracker = TouchTracker()
+    var seen = 0
+    tracker.onTouch = { _, _, _, _ in seen += 1 }
+    let app = Self.visibleWindow()
+    let keys = Self.window(ofClass: "UIRemoteKeyboardWindow_ReplayOpsTest")
+    tracker.handle(FakeEvent(.began, at: CGPoint(x: 83, y: 671), time: 1), in: keys)
+    tracker.handle(FakeEvent(.ended, at: CGPoint(x: 83, y: 671), time: 1.05), in: keys)
+    XCTAssertEqual(seen, 0)
+    // Down on a key, up over the app: still a key.
+    tracker.handle(FakeEvent(.began, at: CGPoint(x: 83, y: 671), time: 2), in: keys)
+    tracker.handle(FakeEvent(.ended, at: CGPoint(x: 83, y: 400), time: 2.05), in: app)
+    XCTAssertEqual(seen, 0)
+    tracker.handle(FakeEvent(.began, at: CGPoint(x: 10, y: 10), time: 3), in: app)
+    tracker.handle(FakeEvent(.ended, at: CGPoint(x: 10, y: 10), time: 3.05), in: app)
+    XCTAssertEqual(seen, 1)
+  }
+
+  func testAKeyInsideTheAppsOwnWindowIsKnownByItsView() throws {
+    let window = Self.visibleWindow()
+    let board = try XCTUnwrap(Self.viewClass("UIKeyboardLayoutStar_ReplayOpsTest")).init(frame: CGRect(x: 0, y: 400, width: 300, height: 200))
+    let key = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 40))
+    board.addSubview(key)
+    window.addSubview(board)
+    XCTAssertTrue(TouchTracker.isOnKeyboard(key, in: window))
+    XCTAssertFalse(TouchTracker.isOnKeyboard(UIView(), in: window))
+  }
+
   func testATabIsNamedByItsTitle() throws {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
     let tabs = UITabBarController()
@@ -302,6 +385,18 @@ final class MaskingTests: XCTestCase {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 600))
     window.isHidden = false
     return window
+  }
+
+  private static func viewClass(_ name: String, of parent: UIView.Type = UIView.self) -> UIView.Type? {
+    if let existing = NSClassFromString(name) as? UIView.Type { return existing }
+    guard let made = objc_allocateClassPair(parent, name, 0) else { return nil }
+    objc_registerClassPair(made)
+    return made as? UIView.Type
+  }
+
+  private static func window(ofClass name: String) -> UIWindow {
+    let type = viewClass(name, of: UIWindow.self) as! UIWindow.Type
+    return type.init(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
   }
 
   /// A CALayer subclass registered at runtime under SwiftUI's iOS 26 text

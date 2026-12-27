@@ -8,6 +8,7 @@ final class ScreenNameTests: XCTestCase {
   private final class CheckoutController: UIViewController {}
   private final class SheetController: UIViewController {}
   private final class RNSScreen: UIViewController {}
+  private final class _SheetOfTheSystem: UIViewController {}
   private final class RCTFabricModalHostViewController: UIViewController {}
   private final class RNSomethingController: UIViewController {}
   private struct ProfileView: View { var body: some View { Text("x") } }
@@ -46,6 +47,26 @@ final class ScreenNameTests: XCTestCase {
     tracker.report(SheetController())
     tracker.report(checkout)
     XCTAssertEqual(seen, ["CheckoutController", "SheetController", "Checkout"])
+  }
+
+  /// "Save Password?" stayed the screen's name after it was answered.
+  func testASheetOfTheSystemIsNotAScreen() throws {
+    let name = "SFPasswordSavingRemoteViewController_"
+    let made = try XCTUnwrap(objc_allocateClassPair(UIViewController.self, "Test\(name.dropLast())", 0))
+    objc_registerClassPair(made)
+    let sheet = try XCTUnwrap(made as? UIViewController.Type).init()
+    tracker.report(CheckoutController())
+    tracker.report(sheet)
+    XCTAssertEqual(seen, ["CheckoutController"])
+    XCTAssertTrue(ScreenTracker.isNoStepBack(sheet))
+    // The one around it, in a public framework: `_SFAppPasswordSavingViewController`.
+    XCTAssertTrue(ScreenTracker.isNoStepBack(_SheetOfTheSystem()))
+  }
+
+  func testAnAnsweredAlertIsNoStepBack() {
+    XCTAssertTrue(ScreenTracker.isNoStepBack(UIAlertController(title: "Retry?", message: nil, preferredStyle: .alert)))
+    XCTAssertFalse(ScreenTracker.isNoStepBack(CheckoutController()))
+    XCTAssertFalse(ScreenTracker.isNoStepBack(RNSScreen()))
   }
 
   func testASwiftUIScreenIsNamedByItsView() {

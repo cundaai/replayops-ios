@@ -249,7 +249,7 @@ final class SessionRecorder {
       self?.transport.flush()
       Thread.sleep(forTimeInterval: 0.4)
     }
-    CrashCapture.install()
+    CrashCapture.install(managedRuntime: config.managedRuntime)
     updateCrashContext()
   }
 
@@ -447,6 +447,8 @@ final class SessionRecorder {
       let measured = self?.capturer.measure()
       try? await Task.sleep(nanoseconds: UInt64(FrameCapturer.lead * 1e9))
       guard let self else { return }
+      // In the background the system hands out black pixels.
+      if UIApplication.shared.applicationState == .background { return }
       let now = Date().timeIntervalSince1970
       let due = self.resendDue(now)
       guard let frame = self.capturer.capture(force: force || due, measured: measured) else { return }
@@ -544,16 +546,20 @@ final class SessionRecorder {
 
   private func observeLifecycle() {
     let center = NotificationCenter.default
+    // The last look at the screen is taken on the way out: once the app is in
+    // the background there is nothing left to draw.
+    observers.append(center.addObserver(
+      forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.captureFrame(force: false) })
     observers.append(center.addObserver(
       forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
     ) { [weak self] _ in
-      // Backgrounding can be the last thing that happens to the app, so take a
-      // final frame and push everything now rather than on the next tick.
+      // Backgrounding can be the last thing that happens to the app, so push
+      // everything now rather than on the next tick.
       self?.hangDetector?.setPaused(true)
       self?.pauseWatchdogs()
       self?.setForeground(false)
       self?.performance?.setActive(false)
-      self?.captureFrame(force: true)
       self?.transport.flush()
     })
     observers.append(center.addObserver(

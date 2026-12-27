@@ -35,6 +35,28 @@ public final class PrivacyRegistry {
     return marked.contains(view)
   }
 
+  /// Whether a touched view is private: it or a view around it is marked, or a
+  /// marked view lies over the point (SwiftUI's `.replayOpsMask()` puts its
+  /// marker beside the content, not around it).
+  @MainActor
+  func hides(_ view: UIView, at point: CGPoint, in window: UIWindow) -> Bool {
+    var next: UIView? = view
+    while let v = next {
+      if isMarked(v) { return true }
+      next = v.superview
+    }
+    lock.lock()
+    let views = marked.allObjects
+    lock.unlock()
+    return views.contains { $0.window === window && $0.convert($0.bounds, to: window).contains(point) }
+  }
+
+  /// Whether anything inside a view is marked.
+  @MainActor
+  func holdsPrivate(_ view: UIView) -> Bool {
+    view.subviews.contains { isMarked($0) || holdsPrivate($0) }
+  }
+
   /// `ReplayOpsMask` in React Native is known by its nativeID from the moment
   /// it is on screen; its `mask` call comes over the bridge, after it may have
   /// been drawn.

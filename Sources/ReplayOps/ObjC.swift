@@ -116,6 +116,7 @@ public final class ReplayOpsObjCConfig: NSObject {
   @objc public var recordNetwork: Bool
   @objc public var maskWebViews: Bool
   @objc public var recordCrashes: Bool
+  @objc public var managedRuntime: Bool
   @objc public var recordHangs: Bool
   @objc public var appHangThresholdMs: Int
   @objc public var recordPerformance: Bool
@@ -146,6 +147,7 @@ public final class ReplayOpsObjCConfig: NSObject {
     recordNetwork = d.recordNetwork
     maskWebViews = d.maskWebViews
     recordCrashes = d.recordCrashes
+    managedRuntime = d.managedRuntime
     recordHangs = d.recordHangs
     appHangThresholdMs = d.appHangThresholdMs
     recordPerformance = d.recordPerformance
@@ -174,6 +176,7 @@ public final class ReplayOpsObjCConfig: NSObject {
     c.recordNetwork = recordNetwork
     c.maskWebViews = maskWebViews
     c.recordCrashes = recordCrashes
+    c.managedRuntime = managedRuntime
     c.recordHangs = recordHangs
     c.appHangThresholdMs = appHangThresholdMs
     c.recordPerformance = recordPerformance

@@ -43,6 +43,10 @@ final class TouchTracker {
     // A touch that began or ends while paused is dropped whole: half of a
     // gesture still says where the finger was.
     if paused { began = nil; return }
+    // The keyboard's keys: where they were pressed spells what was typed, in a
+    // password field as well. The windows it lives in also hold an app's own
+    // `inputView` (a PIN pad) and `inputAccessoryView`.
+    if Self.isOnKeyboard(touch.view, in: touch.window ?? window) { began = nil; return }
     let point = touch.location(in: window)
     switch touch.phase {
     case .began:
@@ -67,6 +71,17 @@ final class TouchTracker {
     }
   }
 
+  static func isOnKeyboard(_ view: UIView?, in window: UIWindow) -> Bool {
+    if FrameCapturer.isKeyboard(window) { return true }
+    var next = view
+    while let v = next {
+      let name = NSStringFromClass(type(of: v))
+      if name.hasPrefix("UIKeyboard") || name.hasPrefix("_UIKeyboard") || name.hasPrefix("UIKB") || name.hasPrefix("UIInputSet") || name.hasPrefix("TUI") { return true }
+      next = v.superview
+    }
+    return false
+  }
+
   /// What was touched, the native stand-in for a DOM selector: the name the app
   /// gave it, an accessibility identifier, the title of the button around the
   /// point, else the class name. The view under a finger is often a button's
@@ -75,17 +90,19 @@ final class TouchTracker {
   static func describe(_ view: UIView?, at point: CGPoint, in window: UIWindow, maskAllText: Bool) -> String? {
     if let name = ReplayOps.names.name(at: point, in: window) { return name }
     guard let view else { return nil }
+    // Under or in anything private, only what the app's developer named it.
+    let readable = !maskAllText && !ReplayOps.privacy.hides(view, at: point, in: window)
     var next: UIView? = view
     for _ in 0..<8 {
       guard let v = next, v !== window else { break }
       if let id = v.accessibilityIdentifier, !id.isEmpty { return id }
       if isControl(v) {
-        if !maskAllText, let title = title(of: v) { return title }
+        if readable, let title = title(of: v) { return title }
         return String(describing: type(of: v))
       }
       next = v.superview
     }
-    if !maskAllText, !isTyped(view), let label = view.accessibilityLabel, !label.isEmpty { return label }
+    if readable, !isTyped(view), !ReplayOps.privacy.holdsPrivate(view), let label = view.accessibilityLabel, !label.isEmpty { return String(label.prefix(80)) }
     return String(describing: type(of: view))
   }
 
@@ -102,7 +119,9 @@ final class TouchTracker {
   private static func title(of control: UIView) -> String? {
     // What somebody typed is never a name, and neither is a view marked private.
     if isTyped(control) || ReplayOps.privacy.isMarked(control) { return nil }
-    if let label = control.accessibilityLabel, !label.isEmpty { return String(label.prefix(80)) }
+    // React Native puts a control's label together from the texts inside it, the
+    // private ones too, so a label counts only when nothing in there is private.
+    if !ReplayOps.privacy.holdsPrivate(control), let label = control.accessibilityLabel, !label.isEmpty { return String(label.prefix(80)) }
     if let button = control as? UIButton, let title = button.currentTitle, !title.isEmpty,
        button.titleLabel.map({ !ReplayOps.privacy.isMarked($0) }) ?? true { return String(title.prefix(80)) }
     var queue = control.subviews
@@ -173,10 +192,26 @@ final class ScreenTracker {
   /// Leaving a screen backwards: popped off a navigation stack (the back
   /// button or the edge swipe) or dismissed. UIKit's own containers are skipped.
   func leaving(_ controller: UIViewController) {
-    guard controller.isMovingFromParent || controller.isBeingDismissed else { return }
-    let raw = String(describing: type(of: controller))
-    if raw.hasPrefix("UI") && !raw.contains("<") { return }
+    // Out of a container that is no navigation stack is not a step back: MAUI's
+    // Shell takes a page out of one when it goes forward.
+    guard (controller.isMovingFromParent && controller.parent is UINavigationController) || controller.isBeingDismissed else { return }
+    if Self.isNoStepBack(controller) { return }
     onBack?()
+  }
+
+  /// UIKit's own containers, an answered alert (React Native has a class of its
+  /// own for it) and the system's sheets.
+  static func isNoStepBack(_ controller: UIViewController) -> Bool {
+    let raw = String(describing: type(of: controller))
+    return ((raw.hasPrefix("UI") || raw.hasPrefix("_")) && !raw.contains("<")) || controller is UIAlertController || raw == "RCTAlertController" || isSystemSheet(controller)
+  }
+
+  /// A sheet of the system over the app ("Save Password?"), drawn by another
+  /// process. The screen under it does not appear again when it closes, so its
+  /// name would stay.
+  static func isSystemSheet(_ controller: UIViewController) -> Bool {
+    let type = type(of: controller)
+    return NSStringFromClass(type).hasSuffix("RemoteViewController") || Bundle(for: type).bundlePath.contains("/PrivateFrameworks/")
   }
 
   /// The screen in front, and the names the app gave to screens: a name given
@@ -226,7 +261,7 @@ final class ScreenTracker {
       let parts = raw[generic...].split { "<>, ".contains($0) }.map(String.init)
       return parts.first { !wrappers.contains($0) && !$0.hasPrefix("_") }
     }
-    if plumbing.contains(raw) || raw.hasPrefix("_") || isReactPlumbing(raw) { return nil }
+    if plumbing.contains(raw) || raw.hasPrefix("_") || isReactPlumbing(raw) || isSystemSheet(controller) { return nil }
     if raw.hasPrefix("UI"), ["Input", "Keyboard", "Editing", "Prediction", "TrackingElement"].contains(where: raw.contains) { return nil }
     return raw
   }

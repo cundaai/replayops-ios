@@ -39,7 +39,8 @@ enum CrashCapture {
 
   static var reportURL: URL? { Storage.directory?.appendingPathComponent("crash.pending") }
 
-  static func install() {
+  static func install(managedRuntime: Bool = false) {
+    ro_crash_set_runtime_first(managedRuntime ? 1 : 0)
     if let path = reportURL?.path { _ = ro_crash_install(path) }
     // Keep whatever the app (or another SDK) already installed: replacing it
     // silently would break their crash reporting.

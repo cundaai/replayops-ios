@@ -232,7 +232,7 @@ final class FrameCapturer {
   }
 
   /// The system's windows for the keyboard are never part of a frame.
-  private static func isKeyboard(_ window: UIWindow) -> Bool {
+  static func isKeyboard(_ window: UIWindow) -> Bool {
     let name = NSStringFromClass(type(of: window))
     return name.contains("TextEffects") || name.contains("Keyboard")
   }

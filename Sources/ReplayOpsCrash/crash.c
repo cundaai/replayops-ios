@@ -285,21 +285,34 @@ static void ro_restore_handlers(void) {
   for (int i = 0; i < RO_SIGNAL_COUNT; i++) sigaction(g_signals[i], &g_previous[i], NULL);
 }
 
-static void ro_write_report(int fd, int sig, siginfo_t *info, void *uap) {
-  uintptr_t pc = 0, fp = 0, lr = 0;
+/// Where a signal struck: all the report says about it.
+typedef struct {
+  int sig;
+  int code;
+  uintptr_t fault, pc, fp, sp, lr;
+} ro_strike;
+
+static ro_strike ro_strike_of(int sig, siginfo_t *info, void *uap) {
+  ro_strike s = {sig, info ? info->si_code : 0, info ? (uintptr_t)info->si_addr : 0, 0, 0, 0, 0};
   ucontext_t *uc = (ucontext_t *)uap;
   if (uc && uc->uc_mcontext) {
 #if defined(__arm64__)
-    pc = (uintptr_t)__darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
-    fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(uc->uc_mcontext->__ss);
-    lr = (uintptr_t)__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
+    s.pc = (uintptr_t)__darwin_arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+    s.fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(uc->uc_mcontext->__ss);
+    s.sp = (uintptr_t)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
+    s.lr = (uintptr_t)__darwin_arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
 #elif defined(__x86_64__)
-    pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
-    fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+    s.pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
+    s.fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+    s.sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp;
 #endif
   }
-  int n = ro_walk(pc, fp, g_frames, RO_MAX_FRAMES);
-  lr = ro_strip_pointer(lr);
+  return s;
+}
+
+static void ro_write_report(int fd, const ro_strike *s) {
+  int n = ro_walk(s->pc, s->fp, g_frames, RO_MAX_FRAMES);
+  uintptr_t lr = ro_strip_pointer(s->lr);
 
   struct timeval tv;
   gettimeofday(&tv, NULL);
@@ -307,13 +320,13 @@ static void ro_write_report(int fd, int sig, siginfo_t *info, void *uap) {
   ro_write(fd, "replayops-crash 1\ntime ");
   ro_write_dec(fd, (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000);
   ro_write(fd, "\nsignal ");
-  ro_write_dec(fd, sig);
+  ro_write_dec(fd, s->sig);
   ro_write(fd, " ");
-  ro_write(fd, ro_signal_name(sig));
+  ro_write(fd, ro_signal_name(s->sig));
   ro_write(fd, "\ncode ");
-  ro_write_dec(fd, info ? info->si_code : 0);
+  ro_write_dec(fd, s->code);
   ro_write(fd, "\nfault ");
-  ro_write_hex(fd, info ? (uintptr_t)info->si_addr : 0);
+  ro_write_hex(fd, s->fault);
   ro_write(fd, "\nlr ");
   ro_write_hex(fd, lr);
   ro_write(fd, "\ncontext ");
@@ -353,7 +366,74 @@ static void ro_write_report(int fd, int sig, siginfo_t *info, void *uap) {
   ro_write(fd, "end\n");
 }
 
+// ── a runtime that uses signals itself ──
+//
+// Mono turns a null access into a NullReferenceException inside its own SIGSEGV
+// handler, by moving the thread's registers to the code that throws. Asked
+// first, it either does that, and nothing crashed, or it ends the process with
+// abort(), and the report still tells where the first signal struck. (The order
+// other crash reporters take next to .NET as well; no code was taken from them.)
+
+static _Atomic int g_runtime_first = 0;
+
+/// Strikes a runtime's handler is working on now, one per thread.
+#define RO_ASKED 8
+static struct {
+  _Atomic uintptr_t thread;
+  uintptr_t frame;
+  ro_strike strike;
+} g_asked[RO_ASKED];
+
+void ro_crash_set_runtime_first(int on) { atomic_store(&g_runtime_first, on); }
+
+/// The previous handler for a signal a managed runtime raises on purpose.
+static const struct sigaction *ro_runtime_handler(int sig) {
+  if (!atomic_load(&g_runtime_first) || (sig != SIGSEGV && sig != SIGBUS && sig != SIGFPE)) return NULL;
+  for (int i = 0; i < RO_SIGNAL_COUNT; i++) {
+    if (g_signals[i] != sig) continue;
+    const struct sigaction *p = &g_previous[i];
+    return (p->sa_flags & SA_SIGINFO) && p->sa_sigaction ? p : NULL;
+  }
+  return NULL;
+}
+
+/// 1 when the runtime took the signal as its own and the thread goes on.
+static int ro_runtime_took(const struct sigaction *runtime, int sig, siginfo_t *info, void *uap, const ro_strike *before) {
+  uintptr_t self = (uintptr_t)pthread_self();
+  int slot = -1;
+  for (int i = 0; i < RO_ASKED && slot < 0; i++) {
+    uintptr_t free_slot = 0;
+    if (atomic_compare_exchange_strong(&g_asked[i].thread, &free_slot, self)) slot = i;
+  }
+  if (slot >= 0) {
+    g_asked[slot].frame = (uintptr_t)__builtin_frame_address(0);
+    g_asked[slot].strike = *before;
+  }
+  runtime->sa_sigaction(sig, info, uap);
+  if (slot >= 0) atomic_store(&g_asked[slot].thread, 0);
+  ro_strike after = ro_strike_of(sig, info, uap);
+  return after.pc != before->pc || after.sp != before->sp;
+}
+
+/// The strike a runtime was asked about on this thread when it called abort().
+static const ro_strike *ro_strike_behind_abort(void) {
+  uintptr_t self = (uintptr_t)pthread_self();
+  uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+  for (int i = 0; i < RO_ASKED; i++) {
+    // Nested in that call: further down the same stack.
+    if (atomic_load(&g_asked[i].thread) == self && here < g_asked[i].frame && g_asked[i].frame - here < 1024 * 1024) return &g_asked[i].strike;
+  }
+  return NULL;
+}
+
 static void ro_handle(int sig, siginfo_t *info, void *uap) {
+  ro_strike strike = ro_strike_of(sig, info, uap);
+  const struct sigaction *runtime = ro_runtime_handler(sig);
+  if (runtime && ro_runtime_took(runtime, sig, info, uap, &strike)) return;
+  if (sig == SIGABRT) {
+    const ro_strike *first = ro_strike_behind_abort();
+    if (first) strike = *first;
+  }
   if (atomic_exchange(&g_handling, 1)) {
     // Another thread is already writing the report; the process ends when it
     // re-raises. Wait instead of returning into a fault that repeats.
@@ -364,7 +444,7 @@ static void ro_handle(int sig, siginfo_t *info, void *uap) {
   ro_restore_handlers();
   int fd = open(g_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
   if (fd >= 0) {
-    ro_write_report(fd, sig, info, uap);
+    ro_write_report(fd, &strike);
     close(fd);
   }
   // Hand the signal on to the app's own crash reporter, or the default action.

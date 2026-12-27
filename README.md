@@ -1,10 +1,10 @@
 # ReplayOps iOS SDK
 
 ```ruby
-pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.6.1'   # CocoaPods (trunk is read-only since 2.12.2026)
+pod 'ReplayOps', :git => 'https://github.com/cundaai/replayops-ios.git', :tag => '0.6.2'   # CocoaPods (trunk is read-only since 2.12.2026)
 ```
 ```swift
-.package(url: "https://github.com/cundaai/replayops-ios", from: "0.6.1")   // Swift Package Manager
+.package(url: "https://github.com/cundaai/replayops-ios", from: "0.6.2")   // Swift Package Manager
 ```
 
 > **React Native, Flutter, Android or .NET MAUI?** Use `@replayops/react-native`
@@ -88,6 +88,10 @@ nothing in the replay, the heatmap, rage-tap detection or Live. Frames are still
 captured and masked; mask the keypad and the dots too, so a pressed key can't
 show in a frame. A gesture that began or ended while paused is dropped whole.
 The pause is not tied to a recording (it holds across `stop`/`start`).
+
+The keyboard needs no pause from 0.6.2: touches on the system keyboard, on your
+own `inputView` and on the bar above it (`inputAccessoryView`) are never
+recorded. A button in that bar works as before and leaves no tap.
 
 ### Consent (KVKK/GDPR)
 
